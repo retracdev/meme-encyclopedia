@@ -79,5 +79,8 @@
     lookup,
     recent: (signal) => request('/api/memes', { signal }),
     meme: (slug, signal) => request('/api/memes/' + encodeURIComponent(slug), { signal }),
+    // The owner's changes to a page (see server/edit.js).
+    saveMeme: (slug, edit) => request('/api/memes/' + encodeURIComponent(slug), { method: 'PUT', body: JSON.stringify(edit) }),
+    images: (q) => request('/api/images?q=' + encodeURIComponent(q)),
   };
 })();
