@@ -165,15 +165,26 @@ export async function addAliases(db, slug, names) {
   if (statements.length) await db.batch(statements);
 }
 
-export async function saveMeme(db, article, extraNames = []) {
-  const searchText = normalize([
-    article.title, ...article.aliases, ...article.tags, article.type, article.summary,
+function searchTextOf(article) {
+  return normalize([
+    article.title, ...(article.aliases || []), ...(article.tags || []), article.type, article.summary,
   ].join(' ')).slice(0, 4000);
+}
+
+export async function saveMeme(db, article, extraNames = []) {
+  const searchText = searchTextOf(article);
   await db.prepare(`INSERT INTO memes (slug, title, data, search_text, year, created_at)
     VALUES (?, ?, ?, ?, ?, ?)`)
     .bind(article.slug, article.title, JSON.stringify(article), searchText, article.year || null, article.createdAt)
     .run();
   await addAliases(db, article.slug, [article.title, ...article.aliases, ...extraNames]);
+}
+
+// Saves changes to an article that already exists (see server/edit.js).
+export async function updateMeme(db, article) {
+  await db.prepare('UPDATE memes SET title = ?, data = ?, search_text = ?, year = ? WHERE slug = ?')
+    .bind(article.title, JSON.stringify(article), searchTextOf(article), article.year || null, article.slug)
+    .run();
 }
 
 export async function getLookup(db, key) {

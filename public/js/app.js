@@ -25,6 +25,7 @@
   let detach = null; // stops the current view following a page being written
   let lastResultsHref = null;
   let viewer = null; // the signed-in username
+  let leaveGuard = null; // while editing: returns false to stay on the page
 
   /* ---------- Who's visiting ---------- */
 
@@ -85,6 +86,7 @@
       const url = new URL(link.href, location.href);
       if (url.origin !== location.origin) return;
       event.preventDefault();
+      if (!mayLeave()) return;
       go(url.pathname + url.search);
     });
 
@@ -95,11 +97,32 @@
         input.focus();
         return;
       }
+      if (!mayLeave()) return;
       go('/search?q=' + encodeURIComponent(q));
     });
 
-    window.addEventListener('popstate', () => route());
+    window.addEventListener('popstate', () => {
+      // Back or forward while editing: stay put unless they're happy to lose the changes.
+      if (!mayLeave()) {
+        history.pushState(null, '', rendered);
+        return;
+      }
+      route();
+    });
+    window.addEventListener('beforeunload', (event) => {
+      if (leaveGuard && leaveGuard.isDirty()) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    });
     route();
+  }
+
+  function mayLeave() {
+    if (!leaveGuard || !leaveGuard.isDirty()) return true;
+    if (!window.confirm('Leave this page? Your changes haven’t been saved.')) return false;
+    leaveGuard = null;
+    return true;
   }
 
   function go(href) {
@@ -111,6 +134,7 @@
     const key = location.pathname + location.search;
     if (key === rendered) return; // Only the #hash changed.
     rendered = key;
+    leaveGuard = null;
     if (controller) controller.abort();
     controller = new AbortController();
     if (detach) detach();
@@ -409,12 +433,47 @@
       if (lookup.status === 'article') {
         // Finished: draw the saved version, keeping your place on the page.
         const y = window.scrollY;
-        render(article(lookup.meme, lastResultsHref, false));
+        showSaved(lookup.meme);
         window.scrollTo(0, y);
         return;
       }
       el.update(lookup.meme, true);
     });
+  }
+
+  // A saved page, with the owner's "Edit this page" button.
+  function showSaved(meme) {
+    document.title = `${meme.title} · Meme Encyclopedia`;
+    input.value = '';
+    render(article(meme, lastResultsHref, false, {
+      onEdit: viewer === OWNER_USERNAME ? () => editPage(meme) : null,
+    }));
+  }
+
+  /* ---------- Editing (owner only) ---------- */
+
+  function editPage(meme) {
+    const signal = controller.signal;
+    const el = window.MemeEditor.editor(meme, {
+      findImages: (q) => api.images(q),
+      errorNotice,
+      onCancel: () => {
+        leaveGuard = null;
+        showSaved(meme);
+        window.scrollTo(0, 0);
+      },
+      onSave: async (edit) => {
+        const { meme: saved } = await api.saveMeme(meme.slug, edit);
+        if (signal.aborted) return;
+        leaveGuard = null;
+        showSaved(saved);
+        window.scrollTo(0, 0);
+      },
+    });
+    document.title = `Editing ${meme.title} · Meme Encyclopedia`;
+    render(el);
+    leaveGuard = el;
+    window.scrollTo(0, 0);
   }
 
   async function showArticle(slug, signal) {
@@ -425,9 +484,7 @@
     try {
       const { meme } = await api.meme(slug, signal);
       if (signal.aborted) return;
-      document.title = `${meme.title} · Meme Encyclopedia`;
-      input.value = '';
-      render(article(meme, lastResultsHref, false));
+      showSaved(meme);
       if (location.hash) {
         const target = document.getElementById(location.hash.slice(1));
         if (target) target.scrollIntoView();

@@ -150,6 +150,18 @@
 
   /* ---------- Article ---------- */
 
+  // The top picture. Pages from before there was one use the cover; once the owner has
+  // edited a page, no top picture means none.
+  function heroOf(meme) {
+    return meme.editedAt ? meme.hero || null : meme.hero || meme.cover || null;
+  }
+
+  function editButton(onEdit) {
+    const button = h('button.edit-button', { type: 'button' }, icon('pencil'), 'Edit this page');
+    button.addEventListener('click', onEdit);
+    return button;
+  }
+
   function infoRow(iconName, label, value) {
     if (!value) return null;
     return h('div.info__row', null, h('dt', null, icon(iconName), label), h('dd', null, String(value)));
@@ -161,10 +173,13 @@
 
   // Every section in order, as { key, heading, body | list }, summary first.
   function sectionsOf(meme) {
-    return [{ key: 'summary', heading: 'Summary', body: meme.summary || '' }, ...(meme.sections || [])];
+    const summary = { key: 'summary', heading: meme.summaryHeading || 'Summary', body: meme.summary || '' };
+    if (Array.isArray(meme.summaryBlocks)) summary.blocks = meme.summaryBlocks;
+    return [summary, ...(meme.sections || [])];
   }
 
   function hasText(section) {
+    if (Array.isArray(section.blocks)) return section.blocks.length > 0;
     return section.list ? section.list.length > 0 : Boolean(String(section.body || '').trim());
   }
 
@@ -174,6 +189,11 @@
     el.classList.toggle('sec--waiting', state === 'waiting');
     if (state === 'waiting') {
       body.replaceChildren(h('div.sec__wait', { 'aria-hidden': 'true' }, h('div.line'), h('div.line'), h('div.line')));
+      return;
+    }
+    // Edited by the owner (public/js/editor.js): styled text, headings, lists, redactions.
+    if (Array.isArray(section.blocks)) {
+      body.replaceChildren(...window.MemeContent.drawBlocks(section.blocks, { listClass: 'examples' }));
       return;
     }
     const caret = state === 'writing' ? h('span.caret', { 'aria-hidden': 'true' }) : null;
@@ -198,8 +218,9 @@
     return all.map((s, i) => (i < current ? 'done' : i === current ? 'writing' : 'waiting'));
   }
 
-  function article(meme, backHref, writing) {
-    const hero = meme.hero || meme.cover;
+  // options.onEdit: shows the owner's "Edit this page" button at the bottom.
+  function article(meme, backHref, writing, options = {}) {
+    const hero = heroOf(meme);
     const heroUrl = hero && safeUrl(hero.url);
     const all = sectionsOf(meme).sort((a, b) => ORDER.indexOf(a.key) - ORDER.indexOf(b.key));
     // Finished pages only show the sections that have something in them.
@@ -247,6 +268,9 @@
         ),
         body,
       ),
+      options.onEdit && !writing
+        ? h('div.article__foot', null, editButton(options.onEdit))
+        : null,
     );
 
     // Redraws the text from the latest copy of the page. Only touches sections that changed.
@@ -268,5 +292,5 @@
     return el;
   }
 
-  window.MemeViews = { h, icon, dots, card, skeletonCard, notice, home, article, memeHref };
+  window.MemeViews = { h, icon, dots, card, skeletonCard, notice, home, article, memeHref, heroOf, picture, placeholder, safeUrl, sectionsOf, ORDER };
 })();

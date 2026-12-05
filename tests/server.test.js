@@ -3,6 +3,8 @@ import { describe, expect, test } from 'bun:test';
 import { addAliases, database, getMeme, recent, saveMeme, search, setLookup, getLookup, similarPages, claimLookup } from '../server/db.js';
 import { lookUp, lookupState } from '../server/lookup.js';
 import { blocked, safetySettings } from '../server/gemini.js';
+import { cleanBlocks, plainText, REMOVED_TEXT } from '../server/content.js';
+import { editMeme } from '../server/edit.js';
 import { safeImageUrl } from '../server/images.js';
 import { cleanList, cleanText, normalize, searchKey, slugify } from '../server/text.js';
 import { emptyArticle, finishArticle, readDetails } from '../server/writer.js';
@@ -291,5 +293,84 @@ describe('owner override', () => {
     // No GEMINI_API_KEY here, so the new attempt fails, but it does get past the decline.
     await expect(lookUp(env, db, 'keys keys keys', () => {}, { override: true })).rejects.toThrow();
     expect((await getLookup(db, searchKey('keys keys keys'))).outcome).toBe('failed');
+  });
+});
+
+describe('editing', () => {
+  test('the redaction message has no full stop', () => {
+    expect(REMOVED_TEXT).toBe('This content has been removed by an administrator');
+  });
+
+  test('keeps only known blocks and styles', () => {
+    const blocks = cleanBlocks([
+      { t: 'p', c: [{ text: '  Hello ', b: true }, { text: 'there', b: true }, { text: ' friend', b: 'yes', onclick: 'x' }] },
+      { t: 'script', c: [{ text: 'alert(1)' }] },
+      { t: 'h1', c: [{ text: '<img src=x>' }] },
+      { t: 'p', c: [{ removed: true }, { removed: true }, { text: ' after' }] },
+      { t: 'ul', items: [[{ text: 'one' }], [], [{ text: ' ' }], [{ text: 'two', i: true }]] },
+      { t: 'p', c: [{ text: '   ' }] },
+    ]);
+    expect(blocks).toEqual([
+      { t: 'p', c: [{ text: 'Hello there', b: true }, { text: ' friend' }] },
+      { t: 'h1', c: [{ text: '<img src=x>' }] },
+      { t: 'p', c: [{ removed: true }, { text: ' after' }] },
+      { t: 'ul', items: [[{ text: 'one' }], [{ text: 'two', i: true }]] },
+    ]);
+    expect(cleanBlocks('nope')).toBeNull();
+  });
+
+  test('plain text leaves redacted words out', () => {
+    const blocks = [{ t: 'p', c: [{ text: 'Some ' }, { removed: true }, { text: ' words.' }] }, { t: 'ul', items: [[{ text: 'a' }], [{ text: 'b' }]] }];
+    expect(plainText(blocks)).toBe('Some words.\n\na\nb');
+    expect(plainText(blocks, '[removed]')).toBe('Some [removed] words.\n\na\nb');
+  });
+
+  test('saves the owner’s changes and redactions', async () => {
+    const db = await database({ DB: fakeD1() });
+    await saveMeme(db, article({ sections: [
+      { key: 'how_it_was_created', heading: 'How it was created', body: 'Antonio Guillem took the photo in 2015.' },
+      { key: 'how_it_spread', heading: 'How it spread', body: 'It spread on Twitter in 2017.' },
+      { key: 'notable_examples', heading: 'Notable examples', list: ['Socialism', 'Me'] },
+    ] }));
+    const before = await getMeme(db, 'distracted-boyfriend');
+    const saved = await editMeme(db, 'distracted-boyfriend', {
+      title: 'Distracted Boyfriend (meme)',
+      sections: [
+        { key: 'summary', heading: 'Summary', blocks: [{ t: 'p', c: [{ text: 'A stock photo ', b: true }, { removed: true }, { text: ' turned meme.' }] }] },
+        { key: 'how_it_spread', heading: 'Spread', blocks: [{ t: 'h2', c: [{ text: 'Twitter' }] }, { t: 'p', c: [{ text: 'It went everywhere.', u: true }] }] },
+        { key: 'not_a_section', heading: 'x', blocks: [] },
+      ],
+      hero: null,
+    });
+    expect(saved.title).toBe('Distracted Boyfriend (meme)');
+    expect(saved.summary).toBe('A stock photo [removed] turned meme.');
+    expect(saved.summaryBlocks[0].c[1]).toEqual({ removed: true });
+    const spread = saved.sections.find((s) => s.key === 'how_it_spread');
+    expect(spread.heading).toBe('Spread');
+    expect(spread.body).toBe('Twitter\n\nIt went everywhere.');
+    expect(saved.hero).toBeNull();
+    // Left out, so unchanged.
+    expect(saved.cover).toEqual(before.cover);
+    expect(saved.sections.find((s) => s.key === 'how_it_was_created')).toEqual(before.sections.find((s) => s.key === 'how_it_was_created'));
+
+    expect(await getMeme(db, 'distracted-boyfriend')).toEqual(saved);
+    // The new title finds the page; so does the old one.
+    expect((await search(db, 'Distracted Boyfriend (meme)')).exact.slug).toBe('distracted-boyfriend');
+    expect((await search(db, 'Distracted Boyfriend')).exact.slug).toBe('distracted-boyfriend');
+  });
+
+  test('a page with only a cover keeps it at the top after an edit', async () => {
+    const db = await database({ DB: fakeD1() });
+    const cover = { url: 'https://i.imgflip.com/1ur9b0.jpg', alt: 'Boyfriend', source: 'Imgflip' };
+    await saveMeme(db, article({ cover, hero: null }));
+    const saved = await editMeme(db, 'distracted-boyfriend', { title: 'Distracted Boyfriend!' });
+    expect(saved.hero).toEqual({ ...cover, alt: 'Boyfriend' });
+    expect(saved.cover).toEqual(cover);
+  });
+
+  test('refuses edits to pages that don’t exist', async () => {
+    const db = await database({ DB: fakeD1() });
+    await expect(editMeme(db, 'nope', { title: 'x' })).rejects.toMatchObject({ status: 404 });
+    await expect(editMeme(db, 'nope', null)).rejects.toMatchObject({ status: 400 });
   });
 });
