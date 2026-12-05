@@ -374,3 +374,20 @@ describe('editing', () => {
     await expect(editMeme(db, 'nope', null)).rejects.toMatchObject({ status: 400 });
   });
 });
+
+describe('redactions', () => {
+  const p = (...c) => ({ t: 'p', c });
+  test('a redaction cut off into its own paragraph joins the sentence before it', () => {
+    expect(cleanBlocks([p({ text: 'That character originated on 4chan in 2025' }), p({ removed: true })]))
+      .toEqual([p({ text: 'That character originated on 4chan in 2025 ' }, { removed: true })]);
+    expect(cleanBlocks([p({ text: 'Started in 2025' }), p({ removed: true }, { text: ' and spread.' })]))
+      .toEqual([p({ text: 'Started in 2025 ' }, { removed: true }, { text: ' and spread.' })]);
+  });
+
+  test('a redacted paragraph after a finished sentence keeps its own line', () => {
+    const blocks = [p({ text: 'It spread fast.' }), p({ removed: true })];
+    expect(cleanBlocks(blocks)).toEqual(blocks);
+    const afterHeading = [{ t: 'h1', c: [{ text: 'Origins' }] }, p({ removed: true })];
+    expect(cleanBlocks(afterHeading)).toEqual(afterHeading);
+  });
+});

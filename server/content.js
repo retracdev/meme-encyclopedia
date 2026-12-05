@@ -58,6 +58,26 @@ function cleanPieces(list, budget) {
   return out;
 }
 
+// A redaction that ended up as a paragraph of its own, straight after a sentence it cuts
+// off ("…originated on 4chan in 2025" then the redaction), goes back on the end of that
+// sentence, so it flows on and wraps with the text. Browsers do this when the selected words
+// run to the end of a paragraph. A whole paragraph that was redacted keeps its own line.
+const OPEN_ENDING = /[^.!?:;…"”'’)\]]$/;
+
+function joinStrayRedactions(blocks) {
+  const out = [];
+  for (const block of blocks) {
+    const prev = out[out.length - 1];
+    const last = prev && prev.t === 'p' && prev.c[prev.c.length - 1];
+    if (block.t === 'p' && block.c[0] && block.c[0].removed && last && !last.removed && OPEN_ENDING.test(last.text)) {
+      out[out.length - 1] = { t: 'p', c: [...prev.c.slice(0, -1), { ...last, text: last.text + ' ' }, ...block.c] };
+      continue;
+    }
+    out.push(block);
+  }
+  return out;
+}
+
 // The blocks with anything unexpected dropped, or null if it isn't a list at all.
 export function cleanBlocks(value) {
   if (!Array.isArray(value)) return null;
@@ -74,7 +94,7 @@ export function cleanBlocks(value) {
       if (c.length) blocks.push({ t: block.t, c });
     }
   }
-  return blocks;
+  return joinStrayRedactions(blocks);
 }
 
 // The words alone, for search and for cards. removed stands in for redacted parts.
