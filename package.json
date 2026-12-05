@@ -1,0 +1,11 @@
+{
+  "name": "meme-encyclopedia",
+  "private": true,
+  "type": "module",
+  "description": "Development tools for Meme Encyclopedia. The site has no build step; Cloudflare Pages serves public/ and runs functions/.",
+  "scripts": {
+    "dev": "bunx wrangler pages dev public --d1 DB=meme-encyclopedia",
+    "db:migrate": "bunx wrangler d1 execute meme-encyclopedia --remote --file migrations/0001_init.sql",
+    "test": "bun test"
+  }
+}
