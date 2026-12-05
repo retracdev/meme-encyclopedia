@@ -16,7 +16,7 @@
     const body = await response.json().catch(() => null);
     if (!response.ok) {
       const code = (body && body.error) || 'request_failed';
-      throw Object.assign(new Error(code), { status: response.status, code });
+      throw Object.assign(new Error(code), { status: response.status, code, detail: (body && body.detail) || null });
     }
     return body;
   }
@@ -33,12 +33,12 @@
         cache: 'no-store',
       });
     } catch {
-      onEvent({ type: 'error', code: 'network' });
+      onEvent({ type: 'error', code: 'network', detail: { source: 'Connection', message: 'Couldn’t reach the server.' } });
       return;
     }
     if (!response.ok || !response.body) {
       const body = await response.json().catch(() => null);
-      onEvent({ type: 'error', code: (body && body.error) || 'request_failed' });
+      onEvent({ type: 'error', code: (body && body.error) || 'request_failed', detail: (body && body.detail) || { source: 'Server', httpStatus: response.status, message: response.statusText || 'The lookup request failed.' } });
       return;
     }
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -70,7 +70,7 @@
     } catch {
       // Connection dropped part way through.
     }
-    if (!ended) onEvent({ type: 'error', code: 'network' });
+    if (!ended) onEvent({ type: 'error', code: 'network', detail: { source: 'Connection', message: 'The connection closed before the lookup finished.' } });
   }
 
   window.MemeApi = {

@@ -24,6 +24,7 @@
   let controller = null;
   let detach = null; // stops the current view following a page being written
   let lastResultsHref = null;
+  let viewer = null; // the signed-in username
 
   /* ---------- Who's visiting ---------- */
 
@@ -72,6 +73,7 @@
   function start(username) {
     if (started) return;
     started = true;
+    viewer = username;
     $('soon').hidden = true;
     $('site').hidden = false;
     // Not until the loading screen has gone, so the pill isn't hidden behind it.
@@ -140,9 +142,31 @@
     return signal.aborted || (error && error.name === 'AbortError');
   }
 
+  // The owner also sees what actually went wrong: which step, the model, and what Gemini said.
+  function errorDetails(detail) {
+    if (viewer !== OWNER_USERNAME || !detail) return null;
+    const rows = [
+      ['Where', [detail.source, detail.step].filter(Boolean).join(' · ')],
+      ['Model', detail.model],
+      ['Status', [detail.httpStatus, detail.status].filter(Boolean).join(' ')],
+      ['Message', detail.message],
+      ['Try again in', detail.retryAfterSeconds ? `${detail.retryAfterSeconds} seconds` : null],
+    ].filter(([, value]) => value);
+    if (!rows.length) return null;
+    return h('dl.notice__details', { 'aria-label': 'Error details' },
+      rows.map(([label, value]) => [h('dt', null, label), h('dd', null, String(value))]));
+  }
+
   function errorNotice(error) {
-    if (error && error.code === 'network') return notice('error', 'You seem to be offline.', 'Check your connection and try again.');
-    return notice('error', 'Something went wrong on our end.', 'Please try again in a moment.');
+    const rateLimited = error && error.code === 'rate_limited';
+    const el = error && error.code === 'network'
+      ? notice('error', 'You seem to be offline.', 'Check your connection and try again.')
+      : rateLimited
+        ? notice('error', 'We’re getting a lot of searches right now.', 'Please try again in a minute.')
+        : notice('error', 'Something went wrong on our end.', 'Please try again in a moment.');
+    const details = errorDetails(error && error.detail);
+    if (details) el.lastElementChild.append(details);
+    return el;
   }
 
   /* ---------- Pages being looked into or written ----------
@@ -225,7 +249,7 @@
           break;
         case 'error':
           lookup.status = 'error';
-          lookup.error = event.code;
+          lookup.error = { code: event.code, detail: event.detail || null };
           finish();
           break;
         default:
@@ -317,8 +341,11 @@
         const others = list.children.length > 0;
         if (lookup.status === 'declined') status.replaceChildren(declinedNotice());
         else if (lookup.status === 'unknown') status.replaceChildren(unknownNotice(query, others));
-        else if (!shown && !others) status.replaceChildren(errorNotice({ code: lookup.error }));
-        else if (shown) shown.update(lookup.card, false);
+        else {
+          if (shown) shown.update(lookup.card, false);
+          // Everyone sees the error when there's nothing else to show; the owner always does.
+          if ((!shown && !others) || viewer === OWNER_USERNAME) status.replaceChildren(errorNotice(lookup.error));
+        }
       }
     };
     detach = lookup.subscribe(draw);
@@ -337,7 +364,10 @@
       if (signal.aborted) return;
       if (lookup.status === 'error') {
         el.update(lookup.meme, false);
-        view.append(notice('error', 'This page couldn’t be finished.', 'Please search for it again in a moment.'));
+        const failed = notice('error', 'This page couldn’t be finished.', 'Please search for it again in a moment.');
+        const details = errorDetails(lookup.error && lookup.error.detail);
+        if (details) failed.lastElementChild.append(details);
+        view.append(failed);
         return;
       }
       if (lookup.status === 'article') {

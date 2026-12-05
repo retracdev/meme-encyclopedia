@@ -519,3 +519,19 @@ a.card:hover { transform: translateY(-3px); box-shadow: inset 0 1px 0 rgba(255, 
 }
 .writing .dots { margin-right: 0; }
 .card__summary:empty { display: none; }
+
+/* What went wrong, shown to the owner under an error. */
+.notice__details {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 14px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--well);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: 13px;
+}
+.notice__details dt { color: var(--faint); font-weight: 600; }
+.notice__details dd { color: var(--fg); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.notice > div { min-width: 0; flex: 1; }

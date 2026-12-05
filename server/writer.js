@@ -23,7 +23,7 @@
 // Returns { status: 'article' | 'declined' | 'unknown', slug }.
 import { ApiError } from './http.js';
 import { addAliases, getMeme, saveMeme, search, similarPages, slugTaken, toCard } from './db.js';
-import { blocked, generate, QUICK, streamText, webSearch } from './gemini.js';
+import { blocked, DEFAULT_MODEL, generate, QUICK, streamText, webSearch } from './gemini.js';
 import { checkImageUrl, searchImages } from './images.js';
 import { SECTIONS, SectionStream, listItems } from './sections.js';
 import { cleanList, cleanText, normalize, slugify } from './text.js';
@@ -233,7 +233,7 @@ export async function isFragment(env, query, matches) {
         responseMimeType: 'application/json',
         responseSchema: { type: 'object', properties: { verdict: { type: 'string', enum: ['meme', 'fragment'] } }, required: ['verdict'] },
       },
-    });
+    }, 'Fragment check');
     const text = body.candidates[0].content.parts.filter((p) => !p.thought).map((p) => p.text || '').join('');
     return JSON.parse(text).verdict === 'fragment';
   } catch {
@@ -279,7 +279,7 @@ async function research(env, db, query, state, prefetch) {
       tools: RESEARCH_TOOLS,
       toolConfig: { functionCallingConfig: { mode: 'ANY' } },
       generationConfig: QUICK,
-    });
+    }, 'Research');
     if (blocked(body)) return { status: 'declined' };
     const content = body.candidates && body.candidates[0] && body.candidates[0].content;
     const calls = ((content && content.parts) || []).filter((p) => p.functionCall);
@@ -353,7 +353,10 @@ async function research(env, db, query, state, prefetch) {
     contents.push({ role: 'user', parts: replies });
   }
   console.warn({ event: 'gemini_failure', reason: 'too_many_rounds' });
-  throw new ApiError(503, 'lookup_unavailable');
+  throw new ApiError(503, 'lookup_unavailable', {
+    source: 'Gemini', step: 'Research', model: env.GEMINI_MODEL || DEFAULT_MODEL,
+    message: `Research didn't finish within ${MAX_ROUNDS} rounds of tool calls.`,
+  });
 }
 
 // Phase 2. Streams the text and returns the finished, saved page.
@@ -380,21 +383,26 @@ async function write(env, db, query, details, state, emit) {
       }],
     }],
     generationConfig: QUICK,
-  }, (text) => parser.push(text));
+  }, (text) => parser.push(text), 'Writing');
   const text = parser.end();
   if (result.blocked && !text.summary) return { declined: true };
 
   const finished = finishArticle(article, text);
   if (finished.errors) {
     console.warn({ event: 'gemini_failure', reason: 'incomplete_article', missing: finished.errors });
-    throw new ApiError(503, 'lookup_unavailable');
+    throw new ApiError(503, 'lookup_unavailable', {
+      source: 'Gemini', step: 'Writing', model: env.GEMINI_MODEL || DEFAULT_MODEL,
+      message: `The page came back incomplete (missing or too short: ${finished.errors.join(', ')}).`,
+    });
   }
   await saveMeme(db, finished.article, [query]);
   return { article: finished.article };
 }
 
 export async function writeArticle(env, db, query, emit) {
-  if (!env.GEMINI_API_KEY) throw new ApiError(503, 'lookup_unavailable');
+  if (!env.GEMINI_API_KEY) {
+    throw new ApiError(503, 'lookup_unavailable', { source: 'Server', message: 'GEMINI_API_KEY isn’t set in the Pages project.' });
+  }
   const state = { images: new Map(), research: [] };
 
   // Everything worth knowing up front, fetched at the same time.

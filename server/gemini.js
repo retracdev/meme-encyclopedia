@@ -8,35 +8,65 @@ const TIMEOUT_MS = 60000;
 // Low thinking keeps answers quick. These are short, well-defined jobs.
 export const QUICK = { thinkingConfig: { thinkingLevel: 'low' } };
 
-function endpoint(env, method) {
-  const model = env.GEMINI_MODEL || DEFAULT_MODEL;
-  return `${API}/${encodeURIComponent(model)}:${method}`;
+function modelOf(env) {
+  return env.GEMINI_MODEL || DEFAULT_MODEL;
 }
 
-async function post(env, method, body) {
-  if (!env.GEMINI_API_KEY) throw new ApiError(503, 'lookup_unavailable');
+// What went wrong, for the owner's error message (public/js/app.js) and the logs.
+// step names the part of the lookup that failed, e.g. "Research" or "Writing".
+function failure(env, step, info, status = 503, code = 'lookup_unavailable') {
+  const detail = { source: 'Gemini', step, model: modelOf(env), ...info };
+  console.warn({ event: 'gemini_failure', ...detail });
+  return new ApiError(status, code, detail);
+}
+
+// Gemini explains errors as { error: { code, status, message, details } }. A rate limit
+// says how long to wait in a RetryInfo detail, like "retryDelay": "31s".
+async function readError(response) {
+  const text = await response.text().catch(() => '');
+  let error = null;
+  try {
+    error = JSON.parse(text).error;
+  } catch {
+    // Not JSON.
+  }
+  const retry = error && Array.isArray(error.details)
+    ? error.details.find((d) => d && typeof d.retryDelay === 'string') : null;
+  return {
+    httpStatus: response.status,
+    status: (error && error.status) || null,
+    message: String((error && error.message) || text || response.statusText || '').slice(0, 600),
+    retryAfterSeconds: retry ? Math.ceil(parseFloat(retry.retryDelay)) || null : null,
+  };
+}
+
+async function post(env, method, body, step) {
+  if (!env.GEMINI_API_KEY) {
+    throw failure(env, step, { message: 'GEMINI_API_KEY isn’t set in the Pages project.' });
+  }
   let response;
   try {
-    response = await fetch(endpoint(env, method), {
+    response = await fetch(`${API}/${encodeURIComponent(modelOf(env))}:${method}`, {
       method: 'POST',
       signal: AbortSignal.timeout(TIMEOUT_MS),
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
       body: JSON.stringify(body),
     });
-  } catch {
-    console.warn({ event: 'gemini_failure', method, reason: 'fetch_failed' });
-    throw new ApiError(503, 'lookup_unavailable');
+  } catch (error) {
+    const timedOut = error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+    throw failure(env, step, { message: timedOut ? `Gemini took longer than ${TIMEOUT_MS / 1000} seconds to answer.` : 'Couldn’t reach Gemini.' });
   }
   if (!response.ok) {
-    const detail = await response.text().catch(() => '');
-    console.warn({ event: 'gemini_failure', method, reason: 'upstream_status', status: response.status, detail: detail.slice(0, 500) });
-    throw new ApiError(503, 'lookup_unavailable');
+    const info = await readError(response);
+    throw response.status === 429
+      ? failure(env, step, info, 429, 'rate_limited')
+      : failure(env, step, info);
   }
   return response;
 }
 
-export async function generate(env, body) {
-  return (await post(env, 'generateContent', body)).json();
+export async function generate(env, body, step = 'Gemini') {
+  return (await post(env, 'generateContent', body, step)).json();
 }
 
 export function blocked(body) {
@@ -54,8 +84,8 @@ function textOf(body) {
 
 // Streams the answer's text, calling onText with each piece as it arrives.
 // Resolves to { blocked } once it's finished.
-export async function streamText(env, body, onText) {
-  const response = await post(env, 'streamGenerateContent?alt=sse', body);
+export async function streamText(env, body, onText, step = 'Gemini') {
+  const response = await post(env, 'streamGenerateContent?alt=sse', body, step);
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = '';
   let wasBlocked = false;
@@ -67,26 +97,39 @@ export async function streamText(env, body, onText) {
     } catch {
       return;
     }
+    // Errors part way through arrive as an event of their own.
+    if (chunk && chunk.error) {
+      throw failure(env, step, {
+        httpStatus: chunk.error.code || null,
+        status: chunk.error.status || null,
+        message: String(chunk.error.message || '').slice(0, 600),
+      }, chunk.error.code === 429 ? 429 : 503, chunk.error.code === 429 ? 'rate_limited' : 'lookup_unavailable');
+    }
     if (blocked(chunk)) wasBlocked = true;
     const text = textOf(chunk);
     if (text) onText(text);
   };
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += value;
-    let newline;
-    while ((newline = buffer.indexOf('\n')) !== -1) {
-      handle(buffer.slice(0, newline).trim());
-      buffer = buffer.slice(newline + 1);
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value;
+      let newline;
+      while ((newline = buffer.indexOf('\n')) !== -1) {
+        handle(buffer.slice(0, newline).trim());
+        buffer = buffer.slice(newline + 1);
+      }
     }
+    if (buffer.trim()) handle(buffer.trim());
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw failure(env, step, { message: 'Gemini’s answer broke off part way through.' });
   }
-  if (buffer.trim()) handle(buffer.trim());
   return { blocked: wasBlocked };
 }
 
 // Searches the web with Google Search grounding and returns a short brief with sources.
-// Never throws: a failed search just comes back with an error note.
+// Never throws: a failed search comes back with an error note (and its detail for the logs).
 export async function webSearch(env, query) {
   try {
     const body = await generate(env, {
@@ -102,7 +145,7 @@ export async function webSearch(env, query) {
       }],
       tools: [{ google_search: {} }],
       generationConfig: QUICK,
-    });
+    }, 'Web search');
     if (blocked(body)) return { query, blocked: true };
     const chunks = (body.candidates && body.candidates[0] && body.candidates[0].groundingMetadata &&
       body.candidates[0].groundingMetadata.groundingChunks) || [];
@@ -111,7 +154,7 @@ export async function webSearch(env, query) {
       brief: textOf(body).slice(0, 6000),
       sources: chunks.filter((c) => c.web).slice(0, 8).map((c) => ({ title: c.web.title || '', url: c.web.uri || '' })),
     };
-  } catch {
-    return { query, error: 'The web search failed.' };
+  } catch (error) {
+    return { query, error: 'The web search failed.', detail: error instanceof ApiError ? error.detail : null };
   }
 }
