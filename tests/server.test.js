@@ -4,7 +4,8 @@ import { addAliases, database, getMeme, recent, saveMeme, search, setLookup, get
 import { lookupState } from '../server/lookup.js';
 import { safeImageUrl } from '../server/images.js';
 import { cleanList, cleanText, normalize, searchKey, slugify } from '../server/text.js';
-import { buildArticle } from '../server/writer.js';
+import { emptyArticle, finishArticle, readDetails } from '../server/writer.js';
+import { SectionStream, listItems } from '../server/sections.js';
 
 // Just enough of Cloudflare D1's API on top of bun:sqlite to run the real queries.
 function fakeD1() {
@@ -111,29 +112,73 @@ describe('database', () => {
   });
 });
 
-describe('buildArticle', () => {
-  const long = 'This is a sentence that is long enough to count as a real section of text.';
+describe('writer', () => {
+  const images = new Map([['img1', { url: 'https://i.imgflip.com/wxica.jpg', source: 'Imgflip' }]]);
   const args = {
     title: 'This Is Fine', aliases: ['this is fine', 'This Is Fine Dog'], tags: ['webcomic', 'reaction', 'dog'],
-    type: 'Reaction image', year: 2013, origin: 'Gunshow', creator: 'KC Green', summary: long,
-    how_it_was_created: long, how_it_spread: long, what_it_means: long, where_it_is_now: long,
-    notable_examples: ['One.', 'Two.'], cover_image_id: 'img1', cover_alt: 'A dog in a burning room',
-    hero_image_id: '', hero_alt: '', hero_caption: '',
+    type: 'Reaction image', year: 2013, origin: 'Gunshow', creator: 'KC Green',
+    cover_image_id: 'img1', cover_alt: 'A dog in a burning room', hero_image_id: '', hero_alt: '', hero_caption: '',
   };
-  const images = new Map([['img1', { url: 'https://i.imgflip.com/wxica.jpg', source: 'Imgflip' }]]);
 
-  test('builds the fixed sections', () => {
-    const { article: a, errors } = buildArticle(args, images, 'this-is-fine');
+  test('reads the details, adding the search as another name', () => {
+    const { details, errors } = readDetails(args, images, 'fire dog meme');
     expect(errors).toBeUndefined();
-    expect(a.sections.map((s) => s.heading)).toEqual(['How it was created', 'How it spread', 'What it means', 'Notable examples', 'Where it is now']);
-    expect(a.aliases).toEqual(['This Is Fine Dog']);
-    expect(a.cover.url).toBe('https://i.imgflip.com/wxica.jpg');
-    expect(a.hero.url).toBe(a.cover.url);
+    expect(details.aliases).toEqual(['This Is Fine Dog', 'fire dog meme']);
+    expect(details.cover.url).toBe('https://i.imgflip.com/wxica.jpg');
+    expect(details.hero.url).toBe(details.cover.url);
   });
 
-  test('rejects made-up image ids and thin sections', () => {
-    const { errors } = buildArticle({ ...args, cover_image_id: 'img9', how_it_spread: 'short' }, images, 'x');
+  test('rejects made-up image ids', () => {
+    const { errors } = readDetails({ ...args, cover_image_id: 'img9' }, images, 'x');
     expect(errors.some((e) => e.includes('img9'))).toBe(true);
-    expect(errors.some((e) => e.includes('how_it_spread'))).toBe(true);
+  });
+
+  test('finishes an article from streamed text', () => {
+    const long = 'This is a sentence that is long enough to count as a real section of text.';
+    const empty = emptyArticle('this-is-fine', readDetails(args, images, 'x').details);
+    expect(empty.sections.map((s) => s.heading)).toEqual(['How it was created', 'How it spread', 'What it means', 'Notable examples', 'Where it is now']);
+    const { article } = finishArticle(empty, {
+      summary: long, how_it_was_created: long, how_it_spread: long, what_it_means: '',
+      notable_examples: '- One.\n- Two.\n', where_it_is_now: long,
+    });
+    expect(article.summary).toBe(long);
+    expect(article.sections.find((s) => s.key === 'notable_examples').list).toEqual(['One.', 'Two.']);
+    expect(finishArticle(empty, { summary: 'short' }).errors).toContain('summary');
+  });
+});
+
+describe('SectionStream', () => {
+  const text = 'Sure!\n[SUMMARY]\nRickrolling is a prank.\n\nIt began in 2007.\n## [HOW_IT_WAS_CREATED]\nOn 4chan [sort of].\n' +
+    '[NOTABLE_EXAMPLES]\n- Macy\'s parade.\n- [Not a marker] example.\n[WHERE_IT_IS_NOW]\nStill around.';
+  const expected = {
+    summary: 'Rickrolling is a prank.\n\nIt began in 2007.\n',
+    how_it_was_created: 'On 4chan [sort of].\n',
+    how_it_spread: '', what_it_means: '',
+    notable_examples: '- Macy\'s parade.\n- [Not a marker] example.\n',
+    where_it_is_now: 'Still around.',
+  };
+
+  for (const size of [1, 2, 3, 7, 1000]) {
+    test(`splits sections when text arrives ${size} characters at a time`, () => {
+      const seen = Object.fromEntries(Object.keys(expected).map((k) => [k, '']));
+      const stream = new SectionStream((key, piece) => { seen[key] += piece; });
+      for (let i = 0; i < text.length; i += size) stream.push(text.slice(i, i + size));
+      const final = stream.end();
+      for (const [key, value] of Object.entries(expected)) {
+        expect(final[key].trim()).toBe(value.trim());
+        expect(seen[key]).toBe(final[key]);
+      }
+    });
+  }
+
+  test('passes text on before the line is finished', () => {
+    const pieces = [];
+    const stream = new SectionStream((key, piece) => pieces.push(piece));
+    stream.push('[SUMMARY]\nRickrolling is a pr');
+    expect(pieces.join('')).toBe('Rickrolling is a pr');
+  });
+
+  test('list items', () => {
+    expect(listItems('- One\n* Two\n3. Three\n\n')).toEqual(['One', 'Two', 'Three']);
   });
 });

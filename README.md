@@ -7,12 +7,14 @@ Search any meme to get a page on it: a summary, how it was created, how it sprea
 ## How it works
 
 - **Search** looks through every page's name, alternate names, tags and summary. Searching an alternate name ("Man Looking at Other Woman") opens the page it belongs to ("Distracted Boyfriend") and says "Also known as" on the result.
-- **A meme with no page yet** is written up on the spot by Gemini (Google AI Studio) in `server/writer.js`. The site doesn't label these pages; a new search just takes a little longer while it shows "Digging through the archives…". Gemini works through tools:
-  - `find_existing_memes` / `use_existing_meme`: if the search is another name for a meme that already has a page, the search is saved as an alternate name and that page is used.
-  - `search_images` (Imgflip templates, Wikipedia lead images, Wikimedia Commons) and `check_image_url` (verifies a direct link is a working picture) for the cover and top pictures.
-  - `decline_meme`: the page shows "Sorry, that content is too inappropriate for us to display." and the search is remembered so it isn't looked into again.
-  - `report_unknown`: not a meme it knows. Shows "We couldn't find a meme called …". Retried after 3 days.
-  - `publish_article`: the page, in fixed sections. The server checks it and sends problems back for Gemini to fix.
+- **A meme with no page yet** is written up on the spot by Gemini (Google AI Studio) in `server/writer.js`. The site doesn't label these pages: a new search shows "Digging through the archives…", then the page appears and fills in as it's written.
+  - **Fragments first.** If the search only partly matches existing pages ("rick" vs. Rickrolling), a quick check decides whether it's a meme on its own. If not, the reader sees "“rick” isn't a meme on its own. Maybe you meant one of these?" (or "That's not a known meme." when nothing matches), without any research.
+  - **Research** (tool calls). A Google-grounded web search, a search of existing pages and a picture search all start at once, before Gemini does anything, so newer memes past the model's cutoff are covered. Gemini can `web_search` again, `find_existing_memes`, `search_images` (Imgflip, Wikipedia, Wikimedia Commons) and `check_image_url`, then finishes with one of:
+    - `start_article`: the name, other names, tags, details and pictures.
+    - `use_existing_meme`: the search is another name for a page that already exists. It's saved as an alternate name.
+    - `decline_meme`: shows "Sorry, that content is too inappropriate for us to display." The search is remembered.
+    - `report_unknown`: not a meme. Retried after 3 days.
+  - **Writing** (streamed). The page's details go to the reader straight away, so its card (cover picture, name, tags) shows in the results and can be opened. The text streams in section by section (`server/sections.js` splits it), with shimmering placeholders for sections that haven't started. The finished page is checked, saved, and swapped in.
 - **Pages are stored in Cloudflare D1**, so new pages never need a redeploy. Tables are created automatically on first use (`server/db.js`); `migrations/0001_init.sql` has the same schema.
 - **Coming soon:** only the retrac.space account `retrac` gets in (`OWNER_USERNAME` in `public/js/app.js`). The page reads the username from the same accounts session check that shows the welcome pill, like Simple Soundboard; everyone else sees a "Coming soon" page. This is a page-level gate only: the `/api` routes themselves are open.
 - Signed-in visitors get the retrac.space welcome pill: "Hey, hey, …!", "How's it going, …?" or "Let's look up some memes, …!".
