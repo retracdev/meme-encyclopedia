@@ -5,8 +5,8 @@
 (function () {
   'use strict';
 
-  // Only this retrac.space account gets in for now. The API checks the same thing
-  // (server/auth.js), so this only decides what the page shows.
+  // Only this retrac.space account gets in for now. The username comes from the same
+  // accounts session check that shows the welcome pill.
   const OWNER_USERNAME = 'retrac';
   const ACCOUNTS = 'https://accounts.retrac.space';
   const RETURN_PARAM = 'signed-in';
@@ -138,7 +138,6 @@
   }
 
   function errorNotice(error) {
-    if (error && error.status === 403) return notice('error', 'Meme Encyclopedia is coming soon.', null);
     if (error && error.code === 'network') return notice('error', 'You seem to be offline.', 'Check your connection and try again.');
     return notice('error', 'Something went wrong on our end.', 'Please try again in a moment.');
   }
