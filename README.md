@@ -38,7 +38,7 @@ tests/        bun test (uses bun:sqlite in place of D1)
    | Name | What |
    |------|------|
    | `GEMINI_API_KEY` | Your Google AI Studio API key |
-   | `GEMINI_MODEL` | Optional. Defaults to `gemini-3.8-flash` |
+   | `GEMINI_MODEL` | Optional. Defaults to `gemini-4-hydrogen` |
 
 4. **Let accounts trust the site.** In `retrac.space-accounts`, add the site's origin (e.g. `https://memes.retrac.space`) to `websiteOrigins` in `src/server/worker.ts`, the same way Toptext was added, so the page can ask who is signed in. Without this, everyone sees "Coming soon".
 5. Add the custom domain to the Pages project and redeploy so the bindings take effect.
