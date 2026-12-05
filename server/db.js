@@ -9,7 +9,7 @@
 // The tables are created on first use, so linking an empty database is enough.
 // migrations/0001_init.sql has the same schema for anyone who prefers to apply it by hand.
 import { ApiError } from './http.js';
-import { escapeLike, normalize, searchKey } from './text.js';
+import { normalize, searchKey } from './text.js';
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS memes (
@@ -97,24 +97,24 @@ export async function count(db) {
 export async function search(db, query, limit = 20) {
   const key = searchKey(query);
   if (!key) return { key, exact: null, results: [] };
-  const like = '%' + escapeLike(key) + '%';
-  const prefix = escapeLike(key) + '%';
+  // instr(), not LIKE: D1 refuses LIKE patterns longer than about 50 bytes ("LIKE or GLOB
+  // pattern too complex"), and page names can be longer than that. Keys and search_text
+  // are already lowercase, so instr()'s case-sensitivity doesn't matter.
   const { results } = await db.prepare(`
     SELECT m.data AS data,
       MIN(CASE
         WHEN a.alias_key = ?1 THEN 0
-        WHEN a.alias_key LIKE ?2 ESCAPE '\\' THEN 1
-        WHEN a.alias_key LIKE ?3 ESCAPE '\\' THEN 2
+        WHEN instr(a.alias_key, ?1) = 1 THEN 1
+        WHEN instr(a.alias_key, ?1) > 0 THEN 2
         ELSE 3 END) AS rank,
       (SELECT x.alias FROM aliases x WHERE x.slug = m.slug AND x.alias_key = ?1) AS matched
     FROM memes m JOIN aliases a ON a.slug = m.slug
-    WHERE a.alias_key LIKE ?3 ESCAPE '\\' OR m.search_text LIKE ?3 ESCAPE '\\'
+    WHERE instr(a.alias_key, ?1) > 0 OR instr(m.search_text, ?1) > 0
       -- A page whose name is a whole word or phrase inside the search: "67 kids" finds "67".
-      -- Keys only ever hold letters, numbers and single spaces, so they're safe in LIKE.
-      OR (length(a.alias_key) >= 2 AND (' ' || ?1 || ' ') LIKE ('% ' || a.alias_key || ' %'))
+      OR (length(a.alias_key) >= 2 AND instr(' ' || ?1 || ' ', ' ' || a.alias_key || ' ') > 0)
     GROUP BY m.slug
     ORDER BY rank, m.views DESC, m.created_at DESC
-    LIMIT ?4`).bind(key, prefix, like, limit).all();
+    LIMIT ?2`).bind(key, limit).all();
 
   let exact = null;
   const cards = [];
