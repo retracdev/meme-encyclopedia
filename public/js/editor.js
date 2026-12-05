@@ -264,6 +264,28 @@
     });
     const pick = picker(options.findImages, () => title.value() || meme.title);
 
+    // "At a glance"
+    const glanceField = (label, value, attrs) => {
+      const input = h('input.field', { type: 'text', value: value == null ? '' : String(value), ...attrs });
+      input.addEventListener('input', onChange);
+      return { input, el: h('label.glance__field', null, h('span.glance__label', null, label), input) };
+    };
+    const glance = {
+      type: glanceField('Type', meme.type, { maxlength: '40', placeholder: 'e.g. Reaction image' }),
+      year: glanceField('First seen', meme.year, { inputmode: 'numeric', maxlength: '4', placeholder: 'e.g. 2013', pattern: '[0-9]{4}' }),
+      origin: glanceField('Origin', meme.origin, { maxlength: '120', placeholder: 'e.g. Gunshow webcomic (#648)' }),
+      creator: glanceField('Creator', meme.creator, { maxlength: '120', placeholder: 'e.g. K.C. Green' }),
+    };
+    const glanceValues = () => {
+      const year = glance.year.input.value.trim();
+      return {
+        type: glance.type.input.value.trim(),
+        year: year ? (/^\d+$/.test(year) ? Number(year) : year) : null,
+        origin: glance.origin.input.value.trim(),
+        creator: glance.creator.input.value.trim(),
+      };
+    };
+
     // Every section, empty ones too, so text can be added to any of them.
     const sections = sectionsOf(meme)
       .sort((a, b) => ORDER.indexOf(a.key) - ORDER.indexOf(b.key))
@@ -389,6 +411,8 @@
       ),
       status,
       h('section.pics', { 'aria-label': 'Pictures' }, h('div.pics__slots', null, hero, cover), pick),
+      h('section.glance', { 'aria-label': 'At a glance' }, h('p.info__title', null, 'At a glance'),
+        h('div.glance__fields', null, Object.values(glance).map((f) => f.el))),
       h('header.article__head', null, title),
       h('div.article__body.article__body--edit', null, sections.map((s) => s.el)),
       h('div.article__foot', null, cancel2, save2),
@@ -397,6 +421,7 @@
     /* Changes and saving */
     const snapshot = () => ({
       title: title.value(),
+      glance: glanceValues(),
       hero: hero.value(),
       cover: cover.value(),
       sections: sections.map((s) => ({ key: s.key, heading: s.heading.value(), blocks: C.readBlocks(s.text) })),
@@ -410,6 +435,10 @@
       const now = snapshot();
       const edit = {};
       if (JSON.stringify(now.title) !== startJson.title && now.title) edit.title = now.title;
+      const glanceBefore = JSON.parse(startJson.glance);
+      for (const key of Object.keys(now.glance)) {
+        if (now.glance[key] !== glanceBefore[key]) edit[key] = now.glance[key];
+      }
       if (JSON.stringify(now.hero) !== startJson.hero) edit.hero = now.hero;
       if (JSON.stringify(now.cover) !== startJson.cover) edit.cover = now.cover;
       const sectionChanges = now.sections.filter((s) => JSON.stringify(s) !== startSections.get(s.key));
