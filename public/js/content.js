@@ -35,7 +35,9 @@
     return h('span.removed', editing
       ? { contenteditable: 'false', dataset: { removed: '' } }
       : { role: 'note' },
-    icon('shield', 'removed__icon'), REMOVED_TEXT);
+    // The shield stays with the first word, so a line never ends on the icon alone.
+    h('span.removed__start', null, icon('shield', 'removed__icon'), REMOVED_TEXT.split(' ')[0]),
+    REMOVED_TEXT.slice(REMOVED_TEXT.indexOf(' ')));
   }
 
   function textWithBreaks(text) {
@@ -54,9 +56,29 @@
     });
   }
 
+  // A redaction that ended up as a paragraph of its own, straight after a sentence it cuts
+  // off ("…originated on 4chan in 2025" then the redaction), goes back on the end of that
+  // sentence, so it flows on and wraps with the text. Browsers do this when the selected words
+  // run to the end of a paragraph. A whole paragraph that was redacted keeps its own line.
+  const OPEN_ENDING = /[^.!?:;…"”'’)\]]$/;
+
+  function joinStrayRedactions(blocks) {
+    const out = [];
+    for (const block of blocks) {
+      const prev = out[out.length - 1];
+      const last = prev && prev.t === 'p' && prev.c[prev.c.length - 1];
+      if (block.t === 'p' && block.c[0] && block.c[0].removed && last && !last.removed && OPEN_ENDING.test(last.text)) {
+        out[out.length - 1] = { t: 'p', c: [...prev.c.slice(0, -1), { ...last, text: last.text + ' ' }, ...block.c] };
+        continue;
+      }
+      out.push(block);
+    }
+    return out;
+  }
+
   // options.editing: drawn inside the editor. options.listClass: extra class for lists.
   function drawBlocks(blocks, options = {}) {
-    return (blocks || []).map((block) => {
+    return joinStrayRedactions(blocks || []).map((block) => {
       const tag = TAGS[block.t];
       if (!tag) return null;
       if (block.items) {
@@ -181,7 +203,7 @@
       if (c.length) blocks.push({ t: type, c });
     }
     flush();
-    return blocks;
+    return joinStrayRedactions(blocks);
   }
 
   // The words alone (redactions as [removed]), for cards while editing.

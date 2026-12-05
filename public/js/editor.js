@@ -234,7 +234,15 @@
   // Redactions as the browser left them after an edit: put each one back exactly.
   function tidyRemoved(root) {
     root.querySelectorAll('[data-removed]').forEach((mark) => {
-      mark.replaceWith(C.removedMark(true));
+      const fresh = C.removedMark(true);
+      mark.replaceWith(fresh);
+      // Left outside any paragraph (the selection ran to the end of one): back onto the end
+      // of the paragraph before, so it flows on with the text.
+      const before = fresh.previousElementSibling;
+      if (fresh.parentNode === root && before && before.tagName === 'P') {
+        if (before.lastChild && before.lastChild.nodeName === 'BR') before.lastChild.remove();
+        before.append(' ', fresh);
+      }
     });
   }
 
