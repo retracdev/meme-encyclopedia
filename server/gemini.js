@@ -69,12 +69,27 @@ export async function generate(env, body, step = 'Gemini') {
   return (await post(env, 'generateContent', body, step)).json();
 }
 
+// Google's own safety filters. Turned off for an owner override (see safetySettings);
+// PROHIBITED_CONTENT, BLOCKLIST and SPII can't be turned off.
+const BLOCKING = ['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII', 'IMAGE_SAFETY'];
+const ADJUSTABLE = ['HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_CATEGORY_SEXUALLY_EXPLICIT', 'HARM_CATEGORY_DANGEROUS_CONTENT'];
+
+export function safetySettings(override) {
+  return override ? ADJUSTABLE.map((category) => ({ category, threshold: 'BLOCK_NONE' })) : undefined;
+}
+
+// Why Google blocked an answer, e.g. "Gemini safety filter: SAFETY (hate speech)", or null.
 export function blocked(body) {
+  const feedback = body && body.promptFeedback;
   const candidate = body && body.candidates && body.candidates[0];
-  return Boolean(
-    (body && body.promptFeedback && body.promptFeedback.blockReason) ||
-    (candidate && ['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII'].includes(candidate.finishReason)),
-  );
+  const reason = (feedback && feedback.blockReason) ||
+    (candidate && BLOCKING.includes(candidate.finishReason) ? candidate.finishReason : null);
+  if (!reason) return null;
+  const ratings = [...((feedback && feedback.safetyRatings) || []), ...((candidate && candidate.safetyRatings) || [])]
+    .filter((r) => r.blocked || r.probability === 'HIGH' || r.probability === 'MEDIUM')
+    .map((r) => String(r.category || '').replace('HARM_CATEGORY_', '').replace(/_/g, ' ').toLowerCase());
+  const fixed = ['PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII'].includes(reason) ? ', which can’t be overridden' : '';
+  return `Gemini safety filter: ${reason}${ratings.length ? ` (${[...new Set(ratings)].join(', ')})` : ''}${fixed}`;
 }
 
 function textOf(body) {
@@ -88,7 +103,7 @@ export async function streamText(env, body, onText, step = 'Gemini') {
   const response = await post(env, 'streamGenerateContent?alt=sse', body, step);
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = '';
-  let wasBlocked = false;
+  let wasBlocked = null;
   const handle = (line) => {
     if (!line.startsWith('data:')) return;
     let chunk;
@@ -105,7 +120,7 @@ export async function streamText(env, body, onText, step = 'Gemini') {
         message: String(chunk.error.message || '').slice(0, 600),
       }, chunk.error.code === 429 ? 429 : 503, chunk.error.code === 429 ? 'rate_limited' : 'lookup_unavailable');
     }
-    if (blocked(chunk)) wasBlocked = true;
+    wasBlocked = blocked(chunk) || wasBlocked;
     const text = textOf(chunk);
     if (text) onText(text);
   };
@@ -130,7 +145,7 @@ export async function streamText(env, body, onText, step = 'Gemini') {
 
 // Searches the web with Google Search grounding and returns a short brief with sources.
 // Never throws: a failed search comes back with an error note (and its detail for the logs).
-export async function webSearch(env, query) {
+export async function webSearch(env, query, override = false) {
   try {
     const body = await generate(env, {
       contents: [{
@@ -145,8 +160,9 @@ export async function webSearch(env, query) {
       }],
       tools: [{ google_search: {} }],
       generationConfig: QUICK,
+      safetySettings: safetySettings(override),
     }, 'Web search');
-    if (blocked(body)) return { query, blocked: true };
+    if (blocked(body)) return { query, blocked: blocked(body) };
     const chunks = (body.candidates && body.candidates[0] && body.candidates[0].groundingMetadata &&
       body.candidates[0].groundingMetadata.groundingChunks) || [];
     return {

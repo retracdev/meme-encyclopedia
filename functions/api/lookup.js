@@ -1,4 +1,5 @@
-// POST /api/lookup { q }  Looks further into a search that has no page yet.
+// POST /api/lookup { q, override? }  Looks further into a search that has no page yet.
+// override (owner only, from the page): look into a declined search anyway.
 // Answers with a stream of server-sent events, one JSON object each (see server/writer.js),
 // so a new page can be shown while it's still being written. Ends with an error event
 // ({ type: 'error', code, detail }) if something goes wrong. The page shows detail to the owner only.
@@ -23,7 +24,7 @@ export const onRequestPost = handler(async ({ request, env, waitUntil }) => {
   };
 
   // Keeps going if the reader leaves, so the page still gets finished and saved.
-  const work = lookUp(env, db, query, send)
+  const work = lookUp(env, db, query, send, { override: body.override === true })
     .catch((error) => {
       const { error: code, detail } = describeError(error);
       send({ type: 'error', code, detail });

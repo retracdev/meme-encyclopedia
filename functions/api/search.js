@@ -12,6 +12,9 @@ export const onRequestGet = handler(async ({ request, env }) => {
   if (!query) throw new ApiError(400, 'query_required');
   const db = await database(env);
   const found = await search(db, query);
-  const lookup = found.exact || !found.key ? null : lookupState(await getLookup(db, found.key));
-  return json({ query, exact: found.exact, results: found.results, lookup });
+  const row = found.exact || !found.key ? null : await getLookup(db, found.key);
+  const lookup = lookupState(row);
+  // Why it was declined. The page shows it to the owner only.
+  const lookupNote = lookup === 'declined' && row.note ? row.note : null;
+  return json({ query, exact: found.exact, results: found.results, lookup, lookupNote });
 });

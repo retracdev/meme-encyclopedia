@@ -23,7 +23,7 @@
 // Returns { status: 'article' | 'declined' | 'unknown', slug }.
 import { ApiError } from './http.js';
 import { addAliases, getMeme, saveMeme, search, similarPages, slugTaken, toCard } from './db.js';
-import { blocked, DEFAULT_MODEL, generate, QUICK, streamText, webSearch } from './gemini.js';
+import { blocked, DEFAULT_MODEL, generate, QUICK, safetySettings, streamText, webSearch } from './gemini.js';
 import { checkImageUrl, searchImages } from './images.js';
 import { SECTIONS, SectionStream, listItems } from './sections.js';
 import { cleanList, cleanText, normalize, slugify } from './text.js';
@@ -65,7 +65,7 @@ const RESEARCH_TOOLS = [{
     {
       name: 'decline_meme',
       description: 'Finish: the meme (or the search itself) is too inappropriate for the encyclopedia.',
-      parameters: { type: 'object', properties: { reason: { type: 'string', description: 'Private note. Never shown.' } }, required: ['reason'] },
+      parameters: { type: 'object', properties: { reason: { type: 'string', description: 'A specific note on why, e.g. which part is a problem. Shown only to the site owner.' } }, required: ['reason'] },
     },
     {
       name: 'report_unknown',
@@ -98,8 +98,15 @@ const RESEARCH_TOOLS = [{
   ],
 }];
 
-function researchPrompt(query) {
-  return `You research memes for Meme Encyclopedia, a friendly reference site that explains internet memes. A reader searched for: "${query}". Work out which meme they mean and finish by calling exactly one of start_article, use_existing_meme, decline_meme or report_unknown. Only ever respond with tool calls, and call several tools at once when you can.
+// The same tools without decline_meme, for an owner override.
+const OVERRIDE_TOOLS = [{ functionDeclarations: RESEARCH_TOOLS[0].functionDeclarations.filter((d) => d.name !== 'decline_meme') }];
+
+// The site owner has reviewed a declined search and asked for it anyway.
+const OVERRIDE_STEP = '3. The site owner has reviewed this search and approved it, so it must not be declined. Cover it tastefully and factually, without repeating anything graphic.';
+
+function researchPrompt(query, override) {
+  const finishers = override ? 'start_article, use_existing_meme or report_unknown' : 'start_article, use_existing_meme, decline_meme or report_unknown';
+  const prompt = `You research memes for Meme Encyclopedia, a friendly reference site that explains internet memes. A reader searched for: "${query}". Work out which meme they mean and finish by calling exactly one of ${finishers}. Only ever respond with tool calls, and call several tools at once when you can.
 
 You have already been given a web search, matching pages on the site and some pictures. Be quick: most searches need only one or two more steps.
 
@@ -109,6 +116,7 @@ You have already been given a web search, matching pages on the site and some pi
 4. If the research shows no evidence that it is a meme, call report_unknown. Never invent a meme.
 5. Pick a cover picture (the clearest picture of the meme) and a top picture. Use search_images with other names if the given pictures don't fit, or check_image_url for a direct link. Never use an id a tool didn't give you. Use empty strings if nothing fits.
 6. Call start_article.`;
+  return override ? prompt.replace(/^3\. Call decline_meme.*$/m, OVERRIDE_STEP) : prompt;
 }
 
 const WRITE_PROMPT = `You write pages for Meme Encyclopedia, a friendly reference site that explains internet memes. Write the page for the meme described by the user, using the research notes for facts.
@@ -206,7 +214,7 @@ async function uniqueSlug(db, title) {
 }
 
 function describeResearch(item) {
-  if (item.blocked) return `Web search "${item.query}": blocked for safety reasons.`;
+  if (item.blocked) return `Web search "${item.query}": blocked (${item.blocked}).`;
   if (item.error) return `Web search "${item.query}": ${item.error}`;
   const sources = item.sources.map((s) => `- ${s.title} ${s.url}`).join('\n');
   return `Web search "${item.query}":\n${item.brief}${sources ? `\nSources:\n${sources}` : ''}`;
@@ -274,13 +282,14 @@ async function research(env, db, query, state, prefetch) {
 
   for (let round = 0; round < MAX_ROUNDS; round++) {
     const body = await generate(env, {
-      systemInstruction: { parts: [{ text: researchPrompt(query) }] },
+      systemInstruction: { parts: [{ text: researchPrompt(query, state.override) }] },
       contents,
-      tools: RESEARCH_TOOLS,
+      tools: state.override ? OVERRIDE_TOOLS : RESEARCH_TOOLS,
       toolConfig: { functionCallingConfig: { mode: 'ANY' } },
       generationConfig: QUICK,
+      safetySettings: safetySettings(state.override),
     }, 'Research');
-    if (blocked(body)) return { status: 'declined' };
+    if (blocked(body)) return { status: 'declined', reason: blocked(body) };
     const content = body.candidates && body.candidates[0] && body.candidates[0].content;
     const calls = ((content && content.parts) || []).filter((p) => p.functionCall);
     if (!calls.length) {
@@ -298,7 +307,7 @@ async function research(env, db, query, state, prefetch) {
         case 'web_search': {
           if (searches >= MAX_SEARCHES) return reply({ error: 'No more web searches. Decide with what you have.' });
           searches++;
-          const found = await webSearch(env, String(args.query || query).slice(0, 150));
+          const found = await webSearch(env, String(args.query || query).slice(0, 150), state.override);
           state.research.push(found);
           return reply({ result: describeResearch(found) });
         }
@@ -323,7 +332,7 @@ async function research(env, db, query, state, prefetch) {
         }
         case 'decline_meme':
           console.log({ event: 'lookup_declined', reason: String(args.reason || '').slice(0, 300) });
-          return { finish: { status: 'declined' } };
+          return { finish: { status: 'declined', reason: String(args.reason || '').slice(0, 300) || 'No reason given.' } };
         case 'report_unknown':
           return { finish: { status: 'unknown' } };
         case 'start_article': {
@@ -383,9 +392,10 @@ async function write(env, db, query, details, state, emit) {
       }],
     }],
     generationConfig: QUICK,
+    safetySettings: safetySettings(state.override),
   }, (text) => parser.push(text), 'Writing');
   const text = parser.end();
-  if (result.blocked && !text.summary) return { declined: true };
+  if (result.blocked && !text.summary) return { declined: result.blocked };
 
   const finished = finishArticle(article, text);
   if (finished.errors) {
@@ -399,15 +409,16 @@ async function write(env, db, query, details, state, emit) {
   return { article: finished.article };
 }
 
-export async function writeArticle(env, db, query, emit) {
+// options.override: the owner approved a declined search, so it can't be declined again.
+export async function writeArticle(env, db, query, emit, options = {}) {
   if (!env.GEMINI_API_KEY) {
     throw new ApiError(503, 'lookup_unavailable', { source: 'Server', message: 'GEMINI_API_KEY isn’t set in the Pages project.' });
   }
-  const state = { images: new Map(), research: [] };
+  const state = { images: new Map(), research: [], override: Boolean(options.override) };
 
   // Everything worth knowing up front, fetched at the same time.
   const prefetch = {
-    web: webSearch(env, query),
+    web: webSearch(env, query, state.override),
     existing: search(db, query, 5).catch(() => ({ results: [] })),
     pictures: searchImages(query).catch(() => []),
   };
@@ -425,15 +436,15 @@ export async function writeArticle(env, db, query, emit) {
   };
   if (found.status === 'existing') return useExisting(found.article);
   if (found.status === 'declined' || found.status === 'unknown') {
-    emit({ type: found.status });
-    return { status: found.status };
+    emit({ type: found.status, reason: found.reason || null });
+    return { status: found.status, reason: found.reason || null };
   }
 
   const written = await write(env, db, query, found.details, state, emit);
   if (written.existing) return useExisting(written.existing);
   if (written.declined) {
-    emit({ type: 'declined' });
-    return { status: 'declined' };
+    emit({ type: 'declined', reason: written.declined });
+    return { status: 'declined', reason: written.declined };
   }
   const card = toCard(written.article, normalize(query) !== normalize(written.article.title) ? query : null);
   emit({ type: 'done', meme: written.article, card });

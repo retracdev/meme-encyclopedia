@@ -22,5 +22,6 @@ CREATE TABLE IF NOT EXISTS lookups (
   query_key TEXT PRIMARY KEY,
   outcome TEXT NOT NULL,
   slug TEXT,
+  note TEXT,
   created_at INTEGER NOT NULL
 );

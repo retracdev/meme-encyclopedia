@@ -23,13 +23,14 @@
 
   // POST /api/lookup answers with server-sent events. Calls onEvent with each one as it
   // arrives and resolves when the stream ends. A dropped connection becomes an error event.
-  async function lookup(q, onEvent) {
+  // override (owner only): look into a declined search anyway.
+  async function lookup(q, onEvent, { override = false } = {}) {
     let response;
     try {
       response = await fetch('/api/lookup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-        body: JSON.stringify({ q }),
+        body: JSON.stringify(override ? { q, override: true } : { q }),
         cache: 'no-store',
       });
     } catch {
