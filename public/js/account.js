@@ -2,15 +2,14 @@
  * The visitor's retrac.space account, using the same flow as Toptext and Simple Soundboard.
  *
  * The sign-in cookie belongs to accounts.retrac.space and is never readable here. This
- * asks that site who is signed in and for a short-lived token. Tokens are handed straight
- * to the caller and never stored, so nothing here keeps a credential.
+ * asks that site who is signed in (the same check that shows the welcome pill). Nothing here
+ * keeps a credential.
  */
 (function () {
   'use strict';
 
   const ACCOUNTS = 'https://accounts.retrac.space';
   const SESSION_TIMEOUT_MS = 5000;
-  const TOKEN_TIMEOUT_MS = 8000;
 
   /*
    * status is one of:
@@ -76,8 +75,7 @@
       return publish(next);
     } catch (error) {
       // A failed recheck isn't a sign-out. Anyone signed in stays that way until a real
-      // answer says otherwise, and every save still proves who it's writing for. It doesn't
-      // clear an account that needs action either.
+      // answer says otherwise. It doesn't clear an account that needs action either.
       return state.status === 'authenticated' || state.status === 'action'
         ? state : publish({ status: 'error' });
     } finally {
@@ -95,49 +93,9 @@
     return inFlight;
   }
 
-  // Tells tokens apart, so a later token for someone else is noticed. It proves nothing by
-  // itself: only the API can confirm who a token really belongs to.
-  function tokenSubject(token) {
-    try {
-      const payload = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-      const subject = JSON.parse(atob(payload)).sub;
-      return typeof subject === 'string' && subject ? subject : null;
-    } catch (error) {
-      return null;
-    }
-  }
-
-  // Resolves to { token, userId }. Rejects with an error carrying the HTTP status,
-  // where 0 means the request never completed.
-  async function fetchToken() {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), TOKEN_TIMEOUT_MS);
-    let response;
-    try {
-      response = await fetch(ACCOUNTS + '/api/auth/token', {
-        method: 'GET', credentials: 'include', cache: 'no-store', signal: controller.signal,
-      });
-    } catch (error) {
-      throw Object.assign(new Error('Token request failed'), { status: 0 });
-    } finally {
-      clearTimeout(timeout);
-    }
-    if (!response.ok) {
-      const retryAfter = Number(response.headers.get('Retry-After')) || 0;
-      throw Object.assign(new Error('Token refused'), { status: response.status, retryAfter });
-    }
-    const body = await response.json().catch(() => null);
-    const token = body && body.token;
-    if (typeof token !== 'string' || !token || token.length > 8192) {
-      throw Object.assign(new Error('Bad token response'), { status: 401 });
-    }
-    return { token, userId: tokenSubject(token) };
-  }
-
   window.RetracAccount = {
     getState: () => state,
     check,
-    fetchToken,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

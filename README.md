@@ -14,7 +14,7 @@ Search any meme to get a page on it: a summary, how it was created, how it sprea
   - `report_unknown`: not a meme it knows. Shows "We couldn't find a meme called …". Retried after 3 days.
   - `publish_article`: the page, in fixed sections. The server checks it and sends problems back for Gemini to fix.
 - **Pages are stored in Cloudflare D1**, so new pages never need a redeploy. Tables are created automatically on first use (`server/db.js`); `migrations/0001_init.sql` has the same schema.
-- **Coming soon:** only the retrac.space account `retrac` gets in (`OWNER_USERNAME` in `public/js/app.js` and `server/auth.js`). Everyone else sees a "Coming soon" page, and every `/api` route refuses them too (`functions/api/_middleware.js`), so nobody can run up the Gemini bill by calling the API directly.
+- **Coming soon:** only the retrac.space account `retrac` gets in (`OWNER_USERNAME` in `public/js/app.js`). The page reads the username from the same accounts session check that shows the welcome pill, like Simple Soundboard; everyone else sees a "Coming soon" page. This is a page-level gate only: the `/api` routes themselves are open.
 - Signed-in visitors get the retrac.space welcome pill: "Hey, hey, …!", "How's it going, …?" or "Let's look up some memes, …!".
 
 ## Layout
@@ -22,7 +22,7 @@ Search any meme to get a page on it: a summary, how it was created, how it sprea
 ```
 public/       the static site (Pages build output directory)
 functions/    Pages Functions: /api/search, /api/lookup, /api/memes, /api/memes/:slug
-server/       code the functions share (auth, D1, image search, the Gemini writer)
+server/       code the functions share (D1, image search, the Gemini writer)
 migrations/   the D1 schema, for applying by hand
 tests/        bun test (uses bun:sqlite in place of D1)
 ```
@@ -36,10 +36,9 @@ tests/        bun test (uses bun:sqlite in place of D1)
    | Name | What |
    |------|------|
    | `GEMINI_API_KEY` | Your Google AI Studio API key |
-   | `ACCOUNTS_API_KEY` | The same internal key `retrac.space-api` uses to check sign-ins with accounts.retrac.space |
    | `GEMINI_MODEL` | Optional. Defaults to `gemini-3.8-flash` |
 
-4. **Let accounts trust the site.** In `retrac.space-accounts`, add the site's origin (e.g. `https://memes.retrac.space`) to `websiteOrigins` in `src/server/worker.ts` and to the deployed `GAME_AUTH_ORIGINS` setting, the same way Toptext was added. Without this, sign-in checks fail and everyone sees "Coming soon".
+4. **Let accounts trust the site.** In `retrac.space-accounts`, add the site's origin (e.g. `https://memes.retrac.space`) to `websiteOrigins` in `src/server/worker.ts`, the same way Toptext was added, so the page can ask who is signed in. Without this, everyone sees "Coming soon".
 5. Add the custom domain to the Pages project and redeploy so the bindings take effect.
 
 ## Running locally
