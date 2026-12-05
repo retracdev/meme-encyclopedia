@@ -20,7 +20,7 @@ export function lookupState(row) {
 }
 
 // Answers from what's already known. Returns true if it emitted an answer.
-async function answerKnown(db, query, emit) {
+async function answerKnown(db, query, emit, override = false) {
   const found = await search(db, query);
   if (found.exact) {
     const meme = await getMeme(db, found.exact.slug);
@@ -31,8 +31,8 @@ async function answerKnown(db, query, emit) {
   }
   const earlier = await getLookup(db, found.key);
   const state = lookupState(earlier);
-  if (state) {
-    emit({ type: state });
+  if (state && !(override && state === 'declined')) {
+    emit(state === 'declined' ? { type: state, reason: earlier.note || null } : { type: state });
     return true;
   }
   if (earlier && earlier.outcome === 'article' && earlier.slug) {
@@ -45,8 +45,10 @@ async function answerKnown(db, query, emit) {
   return false;
 }
 
-export async function lookUp(env, db, query, emit) {
-  if (await answerKnown(db, query, emit)) return;
+// override: the owner asked to look into a declined search anyway. The earlier decline is
+// ignored and Gemini isn't allowed to decline it again.
+export async function lookUp(env, db, query, emit, { override = false } = {}) {
+  if (await answerKnown(db, query, emit, override)) return;
   const { key } = await search(db, query, 1);
 
   // Someone else is already looking into this (a double submit, or another tab). Wait for
@@ -54,16 +56,16 @@ export async function lookUp(env, db, query, emit) {
   while (!(await claimLookup(db, key, WORKING_STALE_MS))) {
     await sleep(POLL_MS);
     const row = await getLookup(db, key);
-    if (row && row.outcome !== 'working' && (await answerKnown(db, query, emit))) return;
+    if (row && row.outcome !== 'working' && (await answerKnown(db, query, emit, override))) return;
   }
 
   let outcome;
   try {
-    outcome = await writeArticle(env, db, query, emit);
+    outcome = await writeArticle(env, db, query, emit, { override });
   } catch (error) {
     // Let the next search try again straight away.
     await setLookup(db, key, 'failed').catch(() => {});
     throw error;
   }
-  await setLookup(db, key, outcome.status, outcome.slug || null);
+  await setLookup(db, key, outcome.status, outcome.slug || null, outcome.reason || null);
 }

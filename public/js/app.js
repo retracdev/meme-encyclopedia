@@ -190,7 +190,8 @@
     if (section) section.body = (section.body || '') + text;
   }
 
-  function startLookup(query) {
+  // override (owner only): look into a declined search anyway.
+  function startLookup(query, { override = false } = {}) {
     const key = queryKey(query);
     if (lookups.has(key)) return lookups.get(key);
     const lookup = {
@@ -199,6 +200,7 @@
       meme: null,
       card: null,
       error: null,
+      reason: null, // why it was declined, for the owner
       listeners: new Set(),
       subscribe(fn) {
         this.listeners.add(fn);
@@ -243,6 +245,10 @@
           finish();
           break;
         case 'declined':
+          lookup.status = 'declined';
+          lookup.reason = event.reason || null;
+          finish();
+          break;
         case 'unknown':
           lookup.status = event.type;
           finish();
@@ -256,7 +262,7 @@
           return;
       }
       notify();
-    });
+    }, { override });
     return lookup;
   }
 
@@ -281,8 +287,22 @@
 
   /* ---------- Search ---------- */
 
-  function declinedNotice() {
-    return notice('declined', 'Sorry, that content is too inappropriate for us to display.', null);
+  // The owner also sees why it was declined, and can have it looked into anyway.
+  function declinedNotice(reason, onOverride) {
+    const el = notice('declined', 'Sorry, that content is too inappropriate for us to display.', null);
+    if (viewer !== OWNER_USERNAME) return el;
+    const body = el.lastElementChild;
+    body.append(h('dl.notice__details', { 'aria-label': 'Why it was declined' },
+      h('dt', null, 'Reason'), h('dd', null, reason || 'No reason was recorded.')));
+    if (onOverride) {
+      const button = h('button.notice__action', { type: 'button' }, 'Override and look it up anyway');
+      button.addEventListener('click', () => {
+        button.disabled = true;
+        onOverride();
+      });
+      body.append(button);
+    }
+    return el;
   }
 
   function unknownNotice(query, hasResults) {
@@ -317,39 +337,51 @@
     list.replaceChildren(...found.results.map((m) => card(m)));
 
     if (found.exact) return;
-    if (found.lookup === 'declined') return status.append(declinedNotice());
     if (found.lookup === 'unknown') return status.append(unknownNotice(query, found.results.length > 0));
+    if (found.lookup === 'declined') {
+      status.append(declinedNotice(found.lookupNote, () => lookFurther(true)));
+      return;
+    }
+    lookFurther(false);
 
     // No page for this yet. Look further, and put what turns up at the top.
-    const lookup = startLookup(query);
-    const pending = skeletonCard(query);
-    list.prepend(pending);
-    let shown = null; // the card for the new page, once there is one
+    function lookFurther(override) {
+      if (signal.aborted) return;
+      if (detach) detach();
+      status.replaceChildren();
+      const lookup = startLookup(query, { override });
+      const pending = skeletonCard(query);
+      list.prepend(pending);
+      let shown = null; // the card for the new page, once there is one
 
-    const draw = () => {
-      if (lookup.card && !shown) {
-        // Drop the plain result for the same page, if the search had found it too.
-        const twin = list.querySelector(`a.card[href="${CSS.escape(memeHref(lookup.card.slug))}"]`);
-        if (twin) twin.remove();
-        shown = card(lookup.card, { writing: lookup.status === 'writing' });
-        pending.replaceWith(shown);
-      } else if (shown) {
-        shown.update(lookup.card, lookup.status === 'writing');
-      }
-      if (lookup.status === 'declined' || lookup.status === 'unknown' || lookup.status === 'error') {
-        pending.remove();
-        const others = list.children.length > 0;
-        if (lookup.status === 'declined') status.replaceChildren(declinedNotice());
-        else if (lookup.status === 'unknown') status.replaceChildren(unknownNotice(query, others));
-        else {
-          if (shown) shown.update(lookup.card, false);
-          // Everyone sees the error when there's nothing else to show; the owner always does.
-          if ((!shown && !others) || viewer === OWNER_USERNAME) status.replaceChildren(errorNotice(lookup.error));
+      const draw = () => {
+        if (lookup.card && !shown) {
+          // Drop the plain result for the same page, if the search had found it too.
+          const twin = list.querySelector(`a.card[href="${CSS.escape(memeHref(lookup.card.slug))}"]`);
+          if (twin) twin.remove();
+          shown = card(lookup.card, { writing: lookup.status === 'writing' });
+          pending.replaceWith(shown);
+        } else if (shown) {
+          shown.update(lookup.card, lookup.status === 'writing');
         }
-      }
-    };
-    detach = lookup.subscribe(draw);
-    draw();
+        if (lookup.status === 'declined' || lookup.status === 'unknown' || lookup.status === 'error') {
+          pending.remove();
+          const others = list.children.length > 0;
+          if (lookup.status === 'declined') {
+            // Declined part way through writing: that page won't be saved.
+            if (shown) shown.remove();
+            status.replaceChildren(declinedNotice(lookup.reason, override ? null : () => lookFurther(true)));
+          } else if (lookup.status === 'unknown') status.replaceChildren(unknownNotice(query, others));
+          else {
+            if (shown) shown.update(lookup.card, false);
+            // Everyone sees the error when there's nothing else to show; the owner always does.
+            if ((!shown && !others) || viewer === OWNER_USERNAME) status.replaceChildren(errorNotice(lookup.error));
+          }
+        }
+      };
+      detach = lookup.subscribe(draw);
+      draw();
+    }
   }
 
   /* ---------- Article ---------- */
@@ -368,6 +400,10 @@
         const details = errorDetails(lookup.error && lookup.error.detail);
         if (details) failed.lastElementChild.append(details);
         view.append(failed);
+        return;
+      }
+      if (lookup.status === 'declined') {
+        render(declinedNotice(lookup.reason, null));
         return;
       }
       if (lookup.status === 'article') {

@@ -32,6 +32,7 @@ const SCHEMA = [
     query_key TEXT PRIMARY KEY,
     outcome TEXT NOT NULL,
     slug TEXT,
+    note TEXT,
     created_at INTEGER NOT NULL
   )`,
 ];
@@ -46,6 +47,9 @@ export async function database(env) {
   if (!db) throw new ApiError(503, 'database_unavailable');
   if (!ready.has(db)) {
     await db.batch(SCHEMA.map((sql) => db.prepare(sql)));
+    // Added after launch: databases made before it get the column here. It fails harmlessly
+    // ("duplicate column name") once the column is there.
+    await db.prepare('ALTER TABLE lookups ADD COLUMN note TEXT').run().catch(() => {});
     ready.add(db);
   }
   return db;
@@ -173,7 +177,7 @@ export async function saveMeme(db, article, extraNames = []) {
 }
 
 export async function getLookup(db, key) {
-  return db.prepare('SELECT outcome, slug, created_at FROM lookups WHERE query_key = ?').bind(key).first();
+  return db.prepare('SELECT outcome, slug, note, created_at FROM lookups WHERE query_key = ?').bind(key).first();
 }
 
 // Marks a search as being looked into right now. Returns false if another request already
@@ -189,8 +193,9 @@ export async function claimLookup(db, key, staleMs) {
   return changes > 0;
 }
 
-export async function setLookup(db, key, outcome, slug = null) {
-  await db.prepare(`INSERT INTO lookups (query_key, outcome, slug, created_at) VALUES (?, ?, ?, ?)
-    ON CONFLICT(query_key) DO UPDATE SET outcome = excluded.outcome, slug = excluded.slug, created_at = excluded.created_at`)
-    .bind(key, outcome, slug, Date.now()).run();
+// note is why a search was declined, shown to the owner.
+export async function setLookup(db, key, outcome, slug = null, note = null) {
+  await db.prepare(`INSERT INTO lookups (query_key, outcome, slug, note, created_at) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(query_key) DO UPDATE SET outcome = excluded.outcome, slug = excluded.slug, note = excluded.note, created_at = excluded.created_at`)
+    .bind(key, outcome, slug, note, Date.now()).run();
 }

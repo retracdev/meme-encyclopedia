@@ -1,7 +1,8 @@
 import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
 import { addAliases, database, getMeme, recent, saveMeme, search, setLookup, getLookup, similarPages, claimLookup } from '../server/db.js';
-import { lookupState } from '../server/lookup.js';
+import { lookUp, lookupState } from '../server/lookup.js';
+import { blocked, safetySettings } from '../server/gemini.js';
 import { safeImageUrl } from '../server/images.js';
 import { cleanList, cleanText, normalize, searchKey, slugify } from '../server/text.js';
 import { emptyArticle, finishArticle, readDetails } from '../server/writer.js';
@@ -252,5 +253,43 @@ describe('Gemini errors', () => {
     const { describeError } = await import('../server/http.js');
     const described = describeError(new Error('D1_ERROR: no such table'));
     expect(described).toMatchObject({ status: 500, error: 'server_error', detail: { message: 'D1_ERROR: no such table' } });
+  });
+});
+
+describe('owner override', () => {
+  test('explains why Google blocked an answer', () => {
+    expect(blocked({ candidates: [{ finishReason: 'STOP' }] })).toBeNull();
+    expect(blocked({
+      candidates: [{ finishReason: 'SAFETY', safetyRatings: [{ category: 'HARM_CATEGORY_HATE_SPEECH', probability: 'HIGH' }, { category: 'HARM_CATEGORY_HARASSMENT', probability: 'NEGLIGIBLE' }] }],
+    })).toBe('Gemini safety filter: SAFETY (hate speech)');
+    expect(blocked({ promptFeedback: { blockReason: 'PROHIBITED_CONTENT' } }))
+      .toBe('Gemini safety filter: PROHIBITED_CONTENT, which can’t be overridden');
+  });
+
+  test('turns the adjustable safety filters off only for an override', () => {
+    expect(safetySettings(false)).toBeUndefined();
+    const settings = safetySettings(true);
+    expect(settings.length).toBe(4);
+    expect(settings.every((s) => s.threshold === 'BLOCK_NONE')).toBe(true);
+  });
+
+  test('remembers why a search was declined', async () => {
+    const db = await database({ DB: fakeD1() });
+    await setLookup(db, 'keys keys keys', 'declined', null, 'Sounds like a slur');
+    expect((await getLookup(db, 'keys keys keys')).note).toBe('Sounds like a slur');
+  });
+
+  test('an override looks into a declined search again', async () => {
+    const env = { DB: fakeD1() };
+    const db = await database(env);
+    await setLookup(db, searchKey('keys keys keys'), 'declined', null, 'Sounds like a slur');
+
+    const events = [];
+    await lookUp(env, db, 'keys keys keys', (e) => events.push(e));
+    expect(events).toEqual([{ type: 'declined', reason: 'Sounds like a slur' }]);
+
+    // No GEMINI_API_KEY here, so the new attempt fails, but it does get past the decline.
+    await expect(lookUp(env, db, 'keys keys keys', () => {}, { override: true })).rejects.toThrow();
+    expect((await getLookup(db, searchKey('keys keys keys'))).outcome).toBe('failed');
   });
 });

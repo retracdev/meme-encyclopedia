@@ -535,3 +535,20 @@ a.card:hover { transform: translateY(-3px); box-shadow: inset 0 1px 0 rgba(255, 
 .notice__details dt { color: var(--faint); font-weight: 600; }
 .notice__details dd { color: var(--fg); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .notice > div { min-width: 0; flex: 1; }
+
+/* The owner's "Override and look it up anyway" button under a declined search. */
+.notice__action {
+  margin-top: 12px;
+  padding: 9px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: var(--accent-shadow);
+  color: #04203f;
+  font-size: 14px;
+  font-weight: 700;
+  transition: transform .15s ease, opacity .15s ease;
+}
+.notice__action:hover { transform: translateY(-1px); }
+.notice__action:active { transform: translateY(0); }
+.notice__action:disabled { opacity: .55; cursor: default; transform: none; }
