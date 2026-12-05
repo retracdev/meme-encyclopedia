@@ -65,7 +65,3 @@ export function cleanList(value, maxItems, maxLength) {
   }
   return out;
 }
-
-export function escapeLike(value) {
-  return value.replace(/[\\%_]/g, (c) => '\\' + c);
-}

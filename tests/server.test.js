@@ -17,7 +17,12 @@ function fakeD1() {
     run: async () => sqlite.query(sql).run(...params),
   });
   return {
-    prepare: (sql) => statement(sql),
+    prepare: (sql) => {
+      // Real D1 refuses LIKE patterns over about 50 bytes, which bun:sqlite allows. Page
+      // names can be longer, so queries must not use LIKE at all.
+      if (/\bLIKE\b/i.test(sql.replace(/--.*$/gm, ''))) throw new Error('D1_ERROR: LIKE or GLOB pattern too complex: SQLITE_ERROR');
+      return statement(sql);
+    },
     batch: async (statements) => Promise.all(statements.map((s) => s.run())),
   };
 }
