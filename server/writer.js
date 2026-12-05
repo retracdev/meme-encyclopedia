@@ -22,7 +22,7 @@
 //   { type: 'declined' } | { type: 'unknown' }
 // Returns { status: 'article' | 'declined' | 'unknown', slug }.
 import { ApiError } from './http.js';
-import { addAliases, getMeme, saveMeme, search, slugTaken, toCard } from './db.js';
+import { addAliases, getMeme, saveMeme, search, similarPages, slugTaken, toCard } from './db.js';
 import { blocked, generate, QUICK, streamText, webSearch } from './gemini.js';
 import { checkImageUrl, searchImages } from './images.js';
 import { SECTIONS, SectionStream, listItems } from './sections.js';
@@ -90,6 +90,7 @@ const RESEARCH_TOOLS = [{
           hero_image_id: { type: 'string', description: 'Image id for the picture at the top of the page. Prefer a different good picture from the cover; otherwise reuse the cover. Empty string if none.' },
           hero_alt: { type: 'string' },
           hero_caption: { type: 'string', description: 'A short caption for the top picture.' },
+          confirm_new: { type: 'boolean', description: 'Only set to true after start_article showed similar existing pages and you are sure this is a separate meme.' },
         },
         required: ['title', 'aliases', 'tags', 'type', 'year', 'origin', 'creator', 'cover_image_id', 'cover_alt', 'hero_image_id', 'hero_alt', 'hero_caption'],
       },
@@ -103,7 +104,7 @@ function researchPrompt(query) {
 You have already been given a web search, matching pages on the site and some pictures. Be quick: most searches need only one or two more steps.
 
 1. Identify the meme. Allow for typos, partial names, quotes and descriptions. Your own knowledge may be out of date, so trust the web research for anything recent, and use web_search again if it's unclear.
-2. If the search is genuinely another name or description for one of the existing pages, call use_existing_meme. If it is only a word or fragment of a meme's name rather than a meme itself (like "rick" for Rickroll), call report_unknown: the reader is shown the matching pages.
+2. Never make a second page for a meme that already has one. If the search is another name, description, variation, nickname, spin-off or phrase from one of the existing pages (like "67 kids" for "67"), call use_existing_meme. Use find_existing_memes with the meme's other names if unsure. If it is only a word or fragment of a meme's name rather than a meme itself (like "rick" for Rickroll), call report_unknown: the reader is shown the matching pages.
 3. Call decline_meme if the meme is centred on sexual content or nudity, slurs or hatred toward a group, extremist or terrorist material, real gore or shock content, glorifying real violence or self-harm, or harassing or mocking a private individual. Also decline if the search itself is obscene or hateful. Crude humour, mild swearing and edgy but mainstream memes are fine.
 4. If the research shows no evidence that it is a meme, call report_unknown. Never invent a meme.
 5. Pick a cover picture (the clearest picture of the meme) and a top picture. Use search_images with other names if the given pictures don't fit, or check_image_url for a direct link. Never use an id a tool didn't give you. Use empty strings if nothing fits.
@@ -328,6 +329,18 @@ async function research(env, db, query, state, prefetch) {
         case 'start_article': {
           const read = readDetails(args, images, query);
           if (read.errors) return reply({ error: 'Not started. Fix these and call start_article again.', problems: read.errors });
+          // Never a second page for the same meme: check every name it goes by first.
+          if (args.confirm_new !== true) {
+            const similar = await similarPages(db, [read.details.title, ...read.details.aliases]);
+            if (similar.length) {
+              return reply({
+                error: 'Not started: these existing pages look similar. If the search is the same meme as one of them, ' +
+                  'or a variation, nickname, spin-off, catchphrase or trend based on it, call use_existing_meme with its slug. ' +
+                  'Only if it is clearly a separate meme, call start_article again with confirm_new: true.',
+                similar: similar.map((c) => ({ slug: c.slug, title: c.title, aliases: c.aliases, year: c.year, summary: c.summary })),
+              });
+            }
+          }
           return { finish: { status: 'start', details: read.details } };
         }
         default:
