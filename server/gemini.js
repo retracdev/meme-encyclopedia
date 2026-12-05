@@ -1,7 +1,7 @@
 // Talking to Gemini through Google AI Studio (env GEMINI_API_KEY, optional GEMINI_MODEL).
 import { ApiError } from './http.js';
 
-export const DEFAULT_MODEL = 'gemini-3.8-flash';
+export const DEFAULT_MODEL = 'gemini-4-hydrogen';
 const API = 'https://generativelanguage.googleapis.com/v1beta/models';
 const TIMEOUT_MS = 60000;
 
