@@ -1,6 +1,6 @@
 // Saving the owner's changes to a page (PUT /api/memes/:slug, from public/js/editor.js).
 //
-//   { title, hero, cover, sections: [{ key, heading, blocks }] }
+//   { title, type, year, origin, creator, hero, cover, sections: [{ key, heading, blocks }] }
 //
 // Every field is optional; whatever is left out stays as it was. sections may include
 // 'summary'. hero and cover are { url, alt, caption?, source? }, or null for no picture.
@@ -47,6 +47,18 @@ export async function editMeme(db, slug, edit) {
 
   const title = line(edit.title, 100);
   if (title) next.title = title;
+
+  // "At a glance". An empty value clears it.
+  for (const [key, max] of [['type', 40], ['origin', 120], ['creator', 120]]) {
+    if (edit[key] !== undefined) next[key] = line(edit[key], max) || null;
+  }
+  if (edit.year !== undefined) {
+    const year = edit.year === null || edit.year === '' ? null : Number(edit.year);
+    if (year !== null && !(Number.isInteger(year) && year >= 1900 && year <= new Date().getUTCFullYear())) {
+      throw invalid('“First seen” has to be a year, like 2013.');
+    }
+    next.year = year;
+  }
 
   if (edit.sections !== undefined) {
     if (!Array.isArray(edit.sections)) throw invalid('The sections aren’t valid.');

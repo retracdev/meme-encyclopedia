@@ -391,3 +391,18 @@ describe('redactions', () => {
     expect(cleanBlocks(afterHeading)).toEqual(afterHeading);
   });
 });
+
+describe('editing "At a glance"', () => {
+  test('saves, clears and checks the details', async () => {
+    const db = await database({ DB: fakeD1() });
+    await saveMeme(db, article());
+    const saved = await editMeme(db, 'distracted-boyfriend', { type: 'Stock photo', year: 2015, origin: '', creator: '  Antonio  Guillem ' });
+    expect(saved.type).toBe('Stock photo');
+    expect(saved.year).toBe(2015);
+    expect(saved.origin).toBeNull();
+    expect(saved.creator).toBe('Antonio Guillem');
+    expect((await editMeme(db, 'distracted-boyfriend', { year: null })).year).toBeNull();
+    await expect(editMeme(db, 'distracted-boyfriend', { year: 'soon' })).rejects.toMatchObject({ status: 400 });
+    await expect(editMeme(db, 'distracted-boyfriend', { year: 3000 })).rejects.toMatchObject({ status: 400 });
+  });
+});
