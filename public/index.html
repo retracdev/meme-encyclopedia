@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="is-checking">
+<html lang="en" class="is-splashing">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,12 +10,14 @@
   <meta property="og:description" content="Every meme, explained. Part of the retrac.space collection.">
   <meta property="og:type" content="website">
   <meta property="og:image" content="/assets/logo.png">
-  <link rel="icon" href="/assets/logo.png" type="image/png">
+  <link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+  <link rel="alternate icon" href="/assets/logo.png" type="image/png">
   <link rel="apple-touch-icon" href="/assets/logo.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap">
   <link rel="stylesheet" href="/css/style.css">
+  <noscript><style>.splash { display: none; } html.is-splashing { overflow: auto; }</style></noscript>
 </head>
 <body>
   <div class="aurora" aria-hidden="true"><span></span><span></span><span></span></div>
@@ -36,17 +38,17 @@
     <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></symbol>
   </svg>
 
-  <!-- Shown while the account is checked. -->
-  <div class="checking" id="checking" role="status" aria-label="Loading Meme Encyclopedia">
-    <img class="checking__icon" src="/assets/logo.png" alt="" width="64" height="64">
-    <span class="checking__bar"><span></span></span>
+  <!-- The loading screen. js/splash.js fills the bar and takes it away. -->
+  <div class="splash" id="splash" role="progressbar" aria-label="Loading Meme Encyclopedia" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+    <img class="splash__icon" src="/assets/logo.svg" alt="" width="112" height="112">
+    <div class="splash__track"><div class="splash__fill"></div></div>
   </div>
 
   <!-- Everyone except the owner sees this for now. -->
   <section class="soon" id="soon" hidden>
     <a class="soon__logo" href="https://retrac.space"><img src="/assets/retrac-space-logo.png" alt="retrac.space" width="168" height="26"></a>
     <div class="soon__card">
-      <img class="soon__icon" src="/assets/logo.png" alt="" width="64" height="64">
+      <img class="soon__icon" src="/assets/logo.svg" alt="" width="64" height="64">
       <h1 class="soon__title">Meme Encyclopedia</h1>
       <p class="soon__badge"><svg class="ico" aria-hidden="true"><use href="#i-sparkles"/></svg>Coming soon</p>
       <p class="soon__text">Every meme, explained: where it came from, how it spread and what it means. We're still stocking the shelves. Check back soon.</p>
@@ -63,7 +65,7 @@
 
     <section class="masthead" id="masthead">
       <a class="brand" href="/" data-link>
-        <img class="brand__icon" src="/assets/logo.png" alt="" width="64" height="64">
+        <img class="brand__icon" src="/assets/logo.svg" alt="" width="64" height="64">
         <span class="brand__text">
           <span class="brand__name">Meme Encyclopedia</span>
           <span class="brand__tag">Every meme, explained.</span>
@@ -85,6 +87,7 @@
   </div>
 
   <noscript><p class="noscript">Meme Encyclopedia needs JavaScript turned on.</p></noscript>
+  <script src="/js/splash.js"></script>
   <script src="/js/account.js"></script>
   <script src="/js/account-welcome.js"></script>
   <script src="/js/api.js"></script>

@@ -1,6 +1,7 @@
 /*
- * Meme Encyclopedia. Checks who's visiting, then either shows "Coming soon" or opens the
- * encyclopedia: home (/), search results (/search?q=) and articles (/meme/:slug).
+ * Meme Encyclopedia. Checks who's visiting behind the loading screen, then either shows
+ * "Coming soon" or opens the encyclopedia: home (/), search results (/search?q=) and
+ * pages (/meme/:slug).
  */
 (function () {
   'use strict';
@@ -11,9 +12,9 @@
   const ACCOUNTS = 'https://accounts.retrac.space';
   const RETURN_PARAM = 'signed-in';
 
-  const { h, card, skeletonCard, notice, home, article } = window.MemeViews;
+  const { h, dots, card, skeletonCard, notice, home, article, memeHref } = window.MemeViews;
   const api = window.MemeApi;
-  const root = document.documentElement;
+  const splash = window.MemeSplash;
   const $ = (id) => document.getElementById(id);
   const view = $('view');
   const input = $('searchInput');
@@ -21,6 +22,7 @@
   let started = false;
   let rendered = null; // path + search currently on screen
   let controller = null;
+  let detach = null; // stops the current view following a page being written
   let lastResultsHref = null;
 
   /* ---------- Who's visiting ---------- */
@@ -43,13 +45,12 @@
 
   function decide(state) {
     if (state.status === 'unknown') return;
-    root.classList.remove('is-checking');
-    $('checking').hidden = true;
     if (state.status === 'authenticated' && state.username === OWNER_USERNAME) {
       start(state.username);
     } else if (!started) {
       showComingSoon(state);
     }
+    splash.accountChecked();
   }
 
   // Back from the guided sign-in page: tidy the address bar.
@@ -73,7 +74,8 @@
     started = true;
     $('soon').hidden = true;
     $('site').hidden = false;
-    window.RetracWelcome.greet(username);
+    // Not until the loading screen has gone, so the pill isn't hidden behind it.
+    splash.whenDone(() => window.RetracWelcome.greet(username));
 
     document.addEventListener('click', (event) => {
       const link = event.target.closest('a[data-link]');
@@ -109,6 +111,8 @@
     rendered = key;
     if (controller) controller.abort();
     controller = new AbortController();
+    if (detach) detach();
+    detach = null;
     const signal = controller.signal;
     window.scrollTo(0, 0);
 
@@ -132,9 +136,8 @@
     view.replaceChildren(...nodes);
   }
 
-  function failed(error, signal) {
-    if (signal.aborted || (error && error.name === 'AbortError')) return true;
-    return false;
+  function aborted(error, signal) {
+    return signal.aborted || (error && error.name === 'AbortError');
   }
 
   function errorNotice(error) {
@@ -142,7 +145,98 @@
     return notice('error', 'Something went wrong on our end.', 'Please try again in a moment.');
   }
 
-  /* Home */
+  /* ---------- Pages being looked into or written ----------
+   * A lookup keeps going when you leave the results, so you can open a page while it's
+   * still being written, go back, and come back again. Each one is shared by every view
+   * that wants it, and forgotten once it's finished (by then it's saved).
+   */
+  const lookups = new Map(); // query key -> lookup
+  const writingBySlug = new Map(); // slug -> lookup
+
+  function queryKey(q) {
+    return q.toLowerCase().replace(/\s+/g, ' ').trim();
+  }
+
+  function appendText(meme, key, text) {
+    if (key === 'summary') {
+      meme.summary = (meme.summary || '') + text;
+      return;
+    }
+    const section = (meme.sections || []).find((s) => s.key === key);
+    if (section) section.body = (section.body || '') + text;
+  }
+
+  function startLookup(query) {
+    const key = queryKey(query);
+    if (lookups.has(key)) return lookups.get(key);
+    const lookup = {
+      query,
+      status: 'working', // working | writing | article | declined | unknown | error
+      meme: null,
+      card: null,
+      error: null,
+      listeners: new Set(),
+      subscribe(fn) {
+        this.listeners.add(fn);
+        return () => this.listeners.delete(fn);
+      },
+    };
+    lookups.set(key, lookup);
+
+    // Text arrives in many small pieces. Views redraw at most once a frame.
+    let queued = false;
+    const notify = () => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => {
+        queued = false;
+        lookup.listeners.forEach((fn) => fn(lookup));
+      });
+    };
+    const finish = () => {
+      lookups.delete(key);
+      if (lookup.meme) setTimeout(() => writingBySlug.delete(lookup.meme.slug), 0);
+    };
+
+    api.lookup(query, (event) => {
+      switch (event.type) {
+        case 'start':
+          lookup.status = 'writing';
+          lookup.meme = event.meme;
+          lookup.card = event.card;
+          writingBySlug.set(event.meme.slug, lookup);
+          break;
+        case 'delta':
+          if (!lookup.meme) return;
+          appendText(lookup.meme, event.key, event.text);
+          if (event.key === 'summary') lookup.card.summary = lookup.meme.summary;
+          break;
+        case 'article':
+        case 'done':
+          lookup.status = 'article';
+          lookup.meme = event.meme;
+          lookup.card = event.card;
+          finish();
+          break;
+        case 'declined':
+        case 'unknown':
+          lookup.status = event.type;
+          finish();
+          break;
+        case 'error':
+          lookup.status = 'error';
+          lookup.error = event.code;
+          finish();
+          break;
+        default:
+          return;
+      }
+      notify();
+    });
+    return lookup;
+  }
+
+  /* ---------- Home ---------- */
 
   async function showHome(signal) {
     document.title = 'Meme Encyclopedia · retrac.space';
@@ -156,12 +250,22 @@
       counter.hidden = !total;
       counter.textContent = total === 1 ? '1 meme explained' : `${total.toLocaleString()} memes explained`;
     } catch (error) {
-      if (failed(error, signal)) return;
+      if (aborted(error, signal)) return;
       render(home([]), errorNotice(error));
     }
   }
 
-  /* Search */
+  /* ---------- Search ---------- */
+
+  function declinedNotice() {
+    return notice('declined', 'Sorry, that content is too inappropriate for us to display.', null);
+  }
+
+  function unknownNotice(query, hasResults) {
+    return hasResults
+      ? notice('unknown', `“${query}” isn’t a meme on its own.`, 'Maybe you meant one of these?')
+      : notice('unknown', 'That’s not a known meme.', `We couldn’t find a meme called “${query}”. Check the spelling, or try another name for it.`);
+  }
 
   async function showSearch(query, signal) {
     query = query.replace(/\s+/g, ' ').trim().slice(0, 100);
@@ -174,71 +278,96 @@
     const list = h('div.results');
     const status = h('div.results__status');
     render(h('section', null, heading, status, list));
-    status.append(h('div.loading', { role: 'status' }, h('span.dots', { 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), 'Searching…'));
+    status.append(h('div.loading', { role: 'status' }, dots(), 'Searching…'));
 
     let found;
     try {
       found = await api.search(query, signal);
     } catch (error) {
-      if (failed(error, signal)) return;
+      if (aborted(error, signal)) return;
       status.replaceChildren(errorNotice(error));
       return;
     }
     if (signal.aborted) return;
     status.replaceChildren();
-    list.replaceChildren(...found.results.map(card));
+    list.replaceChildren(...found.results.map((m) => card(m)));
 
     if (found.exact) return;
     if (found.lookup === 'declined') return status.append(declinedNotice());
-    if (found.lookup === 'unknown') return status.append(unknownNotice(query, found.results.length));
+    if (found.lookup === 'unknown') return status.append(unknownNotice(query, found.results.length > 0));
 
-    // No page for this one yet. Look further, and put what turns up at the top.
+    // No page for this yet. Look further, and put what turns up at the top.
+    const lookup = startLookup(query);
     const pending = skeletonCard(query);
     list.prepend(pending);
-    try {
-      const result = await api.lookup(query, signal);
-      if (signal.aborted) return;
-      if (result.status === 'article') {
-        const existing = list.querySelector(`a.card[href="${CSS.escape(window.MemeViews.memeHref(result.card.slug))}"]`);
-        if (existing) existing.remove();
-        pending.replaceWith(card(result.card));
-      } else {
-        pending.remove();
-        status.append(result.status === 'declined' ? declinedNotice() : unknownNotice(query, list.children.length));
+    let shown = null; // the card for the new page, once there is one
+
+    const draw = () => {
+      if (lookup.card && !shown) {
+        // Drop the plain result for the same page, if the search had found it too.
+        const twin = list.querySelector(`a.card[href="${CSS.escape(memeHref(lookup.card.slug))}"]`);
+        if (twin) twin.remove();
+        shown = card(lookup.card, { writing: lookup.status === 'writing' });
+        pending.replaceWith(shown);
+      } else if (shown) {
+        shown.update(lookup.card, lookup.status === 'writing');
       }
-    } catch (error) {
-      if (failed(error, signal)) return;
-      pending.remove();
-      if (!list.children.length) status.append(errorNotice(error));
-    }
+      if (lookup.status === 'declined' || lookup.status === 'unknown' || lookup.status === 'error') {
+        pending.remove();
+        const others = list.children.length > 0;
+        if (lookup.status === 'declined') status.replaceChildren(declinedNotice());
+        else if (lookup.status === 'unknown') status.replaceChildren(unknownNotice(query, others));
+        else if (!shown && !others) status.replaceChildren(errorNotice({ code: lookup.error }));
+        else if (shown) shown.update(lookup.card, false);
+      }
+    };
+    detach = lookup.subscribe(draw);
+    draw();
   }
 
-  function declinedNotice() {
-    return notice('declined', 'Sorry, that content is too inappropriate for us to display.', null);
-  }
+  /* ---------- Article ---------- */
 
-  function unknownNotice(query, hasResults) {
-    return hasResults
-      ? notice('unknown', `We couldn't find a meme called “${query}”.`, 'Maybe it’s one of these?')
-      : notice('unknown', `We couldn't find a meme called “${query}”.`, 'Check the spelling, or try another name for it.');
+  function followWriting(lookup, signal) {
+    const meme = lookup.meme;
+    document.title = `${meme.title} · Meme Encyclopedia`;
+    input.value = '';
+    const el = article(meme, lastResultsHref, true);
+    render(el);
+    detach = lookup.subscribe(() => {
+      if (signal.aborted) return;
+      if (lookup.status === 'error') {
+        el.update(lookup.meme, false);
+        view.append(notice('error', 'This page couldn’t be finished.', 'Please search for it again in a moment.'));
+        return;
+      }
+      if (lookup.status === 'article') {
+        // Finished: draw the saved version, keeping your place on the page.
+        const y = window.scrollY;
+        render(article(lookup.meme, lastResultsHref, false));
+        window.scrollTo(0, y);
+        return;
+      }
+      el.update(lookup.meme, true);
+    });
   }
-
-  /* Article */
 
   async function showArticle(slug, signal) {
-    render(h('div.loading.loading--page', { role: 'status' }, h('span.dots', { 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), 'Opening the page…'));
+    const writing = writingBySlug.get(slug);
+    if (writing && writing.status === 'writing') return followWriting(writing, signal);
+
+    render(h('div.loading.loading--page', { role: 'status' }, dots(), 'Opening the page…'));
     try {
       const { meme } = await api.meme(slug, signal);
       if (signal.aborted) return;
       document.title = `${meme.title} · Meme Encyclopedia`;
       input.value = '';
-      render(article(meme, lastResultsHref));
+      render(article(meme, lastResultsHref, false));
       if (location.hash) {
         const target = document.getElementById(location.hash.slice(1));
         if (target) target.scrollIntoView();
       }
     } catch (error) {
-      if (failed(error, signal)) return;
+      if (aborted(error, signal)) return;
       render(error && error.status === 404
         ? notice('unknown', 'That page doesn’t exist.', 'Try searching for the meme instead.')
         : errorNotice(error));

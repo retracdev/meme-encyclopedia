@@ -1,10 +1,14 @@
 /*
  * Builds the pieces of each page. Everything from the API is set as text, never as HTML.
+ * Pages still being written are drawn the same way and updated as their text arrives.
  */
 (function () {
   'use strict';
 
-  // h('p.note', { href }, 'text', child, ...) -> element
+  // The order sections are written in.
+  const ORDER = ['summary', 'how_it_was_created', 'how_it_spread', 'what_it_means', 'notable_examples', 'where_it_is_now'];
+
+  // h('p.note', { href }, 'text', child, [more, [children]]) -> element
   function h(tag, attrs, ...children) {
     const [name, ...classes] = tag.split('.');
     const el = document.createElement(name || 'div');
@@ -16,7 +20,7 @@
         else el.setAttribute(key, value === true ? '' : value);
       }
     }
-    for (const child of children.flat()) {
+    for (const child of children.flat(Infinity)) {
       if (child === null || child === undefined || child === false) continue;
       el.append(child instanceof Node ? child : String(child));
     }
@@ -31,6 +35,10 @@
     use.setAttribute('href', '#i-' + name);
     svg.append(use);
     return svg;
+  }
+
+  function dots() {
+    return h('span.dots', { 'aria-hidden': 'true' }, h('i'), h('i'), h('i'));
   }
 
   function safeUrl(value) {
@@ -53,37 +61,59 @@
   }
 
   function picture(image, title, className) {
+    const size = className === 'card__img' ? 'card' : 'hero';
     const url = image && safeUrl(image.url);
-    if (!url) return placeholder(title, className === 'card__img' ? 'card' : 'hero');
+    if (!url) return placeholder(title, size);
     const img = h('img.' + className, {
       src: url, alt: image.alt || title, loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer',
     });
-    img.addEventListener('error', () => img.replaceWith(placeholder(title, className === 'card__img' ? 'card' : 'hero')), { once: true });
+    img.addEventListener('error', () => img.replaceWith(placeholder(title, size)), { once: true });
     return img;
   }
 
-  function card(meme) {
+  // Text as it's being written: paragraphs split on blank lines, single breaks as spaces.
+  function paragraphs(text) {
+    return String(text || '').split(/\n{2,}/).map((p) => p.replace(/\s*\n\s*/g, ' ').trim()).filter(Boolean);
+  }
+
+  function listItems(text) {
+    return String(text || '').split('\n')
+      .map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim())
+      .filter(Boolean);
+  }
+
+  /* ---------- Cards ---------- */
+
+  function card(meme, options = {}) {
     const meta = [meme.type, meme.year].filter(Boolean).join(' · ');
-    return h('a.card', { href: memeHref(meme.slug), dataset: { link: '' } },
+    const summary = h('p.card__summary', null, meme.summary || '');
+    const el = h('a.card', { href: memeHref(meme.slug), dataset: { link: '' } },
       h('div.card__media', null, picture(meme.cover, meme.title, 'card__img')),
       h('div.card__body', null,
         h('h3.card__title', null, meme.title),
         meta ? h('p.card__meta', null, meta) : null,
         meme.matchedAlias ? h('p.card__alias', null, icon('tag'), 'Also known as ', h('b', null, meme.matchedAlias)) : null,
-        h('p.card__summary', null, meme.summary),
+        summary,
+        options.writing ? h('p.writing', null, dots(), 'Writing the page…') : null,
         meme.tags && meme.tags.length
           ? h('ul.tags', { 'aria-label': 'Tags' }, meme.tags.slice(0, 5).map((t) => h('li.tag', null, t)))
           : null,
       ),
     );
+    // Lets a card for a page being written keep up with it.
+    el.update = (next, writing) => {
+      summary.textContent = next.summary || '';
+      const note = el.querySelector('.writing');
+      if (note && !writing) note.remove();
+    };
+    return el;
   }
 
   function skeletonCard(query) {
     return h('div.card.card--pending', { role: 'status' },
       h('div.card__media', null, h('div.shimmer')),
       h('div.card__body', null,
-        h('p.card__pending', null, h('span.dots', { 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
-          'Digging through the archives for ', h('b', null, '“' + query + '”'), '…'),
+        h('p.card__pending', null, dots(), 'Digging through the archives for ', h('b', null, '“' + query + '”'), '…'),
         h('div.line.line--wide'), h('div.line'), h('div.line.line--short'),
       ),
     );
@@ -97,9 +127,11 @@
     );
   }
 
+  /* ---------- Home ---------- */
+
   const SUGGESTIONS = ['Distracted Boyfriend', 'This Is Fine', 'Doge', 'Rickroll', 'Hide the Pain Harold', 'Woman Yelling at a Cat'];
 
-  function home(recent, total) {
+  function home(recent) {
     const wrap = h('div.home');
     wrap.append(h('div.suggest', null,
       h('span.suggest__label', null, 'Try'),
@@ -107,7 +139,7 @@
     ));
     wrap.append(h('h2.section-title', null, icon('book'), 'Recently added'));
     if (recent && recent.length) {
-      wrap.append(h('div.grid', null, recent.map(card)));
+      wrap.append(h('div.grid', null, recent.map((m) => card(m))));
     } else if (recent) {
       wrap.append(h('p.empty', null, 'The shelves are empty. Search for any meme to add the first page.'));
     } else {
@@ -116,22 +148,73 @@
     return wrap;
   }
 
+  /* ---------- Article ---------- */
+
   function infoRow(iconName, label, value) {
     if (!value) return null;
     return h('div.info__row', null, h('dt', null, icon(iconName), label), h('dd', null, String(value)));
   }
 
-  function paragraphs(text) {
-    return String(text || '').split(/\n{2,}/).filter(Boolean).map((p) => h('p', null, p));
+  function sectionId(key) {
+    return 'sec-' + String(key).replace(/[^a-z0-9_-]/gi, '');
   }
 
-  function article(meme, backHref) {
+  // Every section in order, as { key, heading, body | list }, summary first.
+  function sectionsOf(meme) {
+    return [{ key: 'summary', heading: 'Summary', body: meme.summary || '' }, ...(meme.sections || [])];
+  }
+
+  function hasText(section) {
+    return section.list ? section.list.length > 0 : Boolean(String(section.body || '').trim());
+  }
+
+  // Fills one section's body. state: 'done', 'writing' (gets the cursor) or 'waiting'.
+  function fillSection(el, section, state) {
+    const body = el.querySelector('.sec__body');
+    el.classList.toggle('sec--waiting', state === 'waiting');
+    if (state === 'waiting') {
+      body.replaceChildren(h('div.sec__wait', { 'aria-hidden': 'true' }, h('div.line'), h('div.line'), h('div.line')));
+      return;
+    }
+    const caret = state === 'writing' ? h('span.caret', { 'aria-hidden': 'true' }) : null;
+    if (section.key === 'notable_examples') {
+      const items = section.list || listItems(section.body);
+      const list = h('ul.examples', null, items.map((item) => h('li', null, item)));
+      if (caret) (list.lastElementChild || list.appendChild(h('li'))).append(caret);
+      body.replaceChildren(list);
+      return;
+    }
+    const paras = paragraphs(section.body).map((p) => h('p', null, p));
+    if (caret) (paras[paras.length - 1] || paras[paras.push(h('p')) - 1]).append(caret);
+    body.replaceChildren(...paras);
+  }
+
+  // Which section is being written: the last one with any text (or the first, before any).
+  function states(meme, writing) {
+    const all = sectionsOf(meme);
+    if (!writing) return all.map(() => 'done');
+    let current = 0;
+    all.forEach((s, i) => { if (hasText(s)) current = i; });
+    return all.map((s, i) => (i < current ? 'done' : i === current ? 'writing' : 'waiting'));
+  }
+
+  function article(meme, backHref, writing) {
     const hero = meme.hero || meme.cover;
     const heroUrl = hero && safeUrl(hero.url);
-    const sections = (meme.sections || []).filter((s) => (s.list && s.list.length) || s.body);
-    const id = (key) => 'sec-' + String(key).replace(/[^a-z0-9_-]/gi, '');
+    const all = sectionsOf(meme).sort((a, b) => ORDER.indexOf(a.key) - ORDER.indexOf(b.key));
+    // Finished pages only show the sections that have something in them.
+    const shown = writing ? all : all.filter(hasText);
 
-    return h('article.article', null,
+    const sectionEls = new Map();
+    const body = h('div.article__body', null, shown.map((s) => {
+      const el = h('section.sec' + (s.key === 'summary' ? '.sec--summary' : ''), { id: sectionId(s.key) },
+        h('h2', null, s.heading), h('div.sec__body'));
+      sectionEls.set(s.key, el);
+      return el;
+    }));
+    const status = h('p.writing.article__writing', { role: 'status' }, writing ? [dots(), 'Writing this page…'] : null);
+
+    const el = h('article.article', null,
       h('a.back', { href: backHref || '/', dataset: { link: '' } }, icon('arrow-left'), backHref ? 'Back to results' : 'Home'),
       h('figure.hero', null,
         h('div.hero__frame', null,
@@ -146,6 +229,7 @@
           ? h('p.article__aka', null, 'Also known as ', meme.aliases.map((a, i) => [i ? ', ' : '', h('b', null, a)]))
           : null,
         meme.tags && meme.tags.length ? h('ul.tags', { 'aria-label': 'Tags' }, meme.tags.map((t) => h('li.tag', null, t))) : null,
+        writing ? status : null,
       ),
       h('div.article__layout', null,
         h('aside.info', { 'aria-label': 'At a glance' },
@@ -158,22 +242,31 @@
           ),
           h('nav.toc', { 'aria-label': 'Contents' },
             h('p.info__title', null, 'Contents'),
-            h('ol', null,
-              h('li', null, h('a', { href: '#sec-summary' }, 'Summary')),
-              sections.map((s) => h('li', null, h('a', { href: '#' + id(s.key) }, s.heading))),
-            ),
+            h('ol', null, shown.map((s) => h('li', null, h('a', { href: '#' + sectionId(s.key) }, s.heading)))),
           ),
         ),
-        h('div.article__body', null,
-          h('section.sec.sec--summary', { id: 'sec-summary' }, h('h2', null, 'Summary'), paragraphs(meme.summary)),
-          sections.map((s) => h('section.sec', { id: id(s.key) },
-            h('h2', null, s.heading),
-            s.list ? h('ul.examples', null, s.list.map((item) => h('li', null, item))) : paragraphs(s.body),
-          )),
-        ),
+        body,
       ),
     );
+
+    // Redraws the text from the latest copy of the page. Only touches sections that changed.
+    let last = new Map();
+    el.update = (next, stillWriting) => {
+      const list = sectionsOf(next);
+      const st = states(next, stillWriting);
+      list.forEach((s, i) => {
+        const target = sectionEls.get(s.key);
+        if (!target) return;
+        const signature = st[i] + '|' + (s.list ? s.list.join('\n') : s.body);
+        if (last.get(s.key) === signature) return;
+        last.set(s.key, signature);
+        fillSection(target, s, st[i]);
+      });
+      if (!stillWriting && status.isConnected) status.remove();
+    };
+    el.update(meme, writing);
+    return el;
   }
 
-  window.MemeViews = { h, icon, card, skeletonCard, notice, home, article, memeHref };
+  window.MemeViews = { h, icon, dots, card, skeletonCard, notice, home, article, memeHref };
 })();

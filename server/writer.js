@@ -1,171 +1,198 @@
-// Writes the article for a meme nobody has searched for before, using Gemini through
-// Google AI Studio (env GEMINI_API_KEY). The site never says where articles come from;
-// to a reader, a new search just takes a little longer.
+// Writes the page for a meme nobody has searched for before, using Gemini through Google AI
+// Studio. The site never says where pages come from: to a reader, a new search just shows
+// "Digging through the archives…" and the page fills in as it's written.
 //
-// Gemini works through tools and has to finish with exactly one of:
-//   publish_article     a new article
-//   use_existing_meme   the meme already has an article under another name
-//   decline_meme        the meme is too inappropriate to cover
-//   report_unknown      the search isn't a meme it knows
+// It happens in two phases so the reader sees something quickly:
+//
+// 1. Research (tool calls). Before Gemini starts, the server already runs a Google-grounded
+//    web search, a search of existing pages and a picture search, all at once, and hands
+//    over the results. Gemini can search more, then finishes with exactly one of:
+//      start_article      the name, tags, details and pictures for a new page
+//      use_existing_meme  the meme already has a page under another name
+//      decline_meme       the meme is too inappropriate to cover
+//      report_unknown     the search isn't a meme
+// 2. Writing (streamed). The sections stream in and are passed straight to the reader
+//    (emit 'delta'), then the finished page is checked, saved and sent (emit 'done').
+//
+// emit(event) sends an event to the reader:
+//   { type: 'article', meme, card }      an existing page
+//   { type: 'start', meme, card }        a new page's details, before any text
+//   { type: 'delta', key, text }         more text for one section
+//   { type: 'done', meme, card }         the finished, saved page
+//   { type: 'declined' } | { type: 'unknown' }
+// Returns { status: 'article' | 'declined' | 'unknown', slug }.
 import { ApiError } from './http.js';
 import { addAliases, getMeme, saveMeme, search, slugTaken, toCard } from './db.js';
+import { blocked, generate, QUICK, streamText, webSearch } from './gemini.js';
 import { checkImageUrl, searchImages } from './images.js';
+import { SECTIONS, SectionStream, listItems } from './sections.js';
 import { cleanList, cleanText, normalize, slugify } from './text.js';
 
-// "Gemini Flash" from Google AI Studio. Set GEMINI_MODEL to use a different model.
-export const DEFAULT_MODEL = 'gemini-3.8-flash';
-const API = 'https://generativelanguage.googleapis.com/v1beta/models';
-const MAX_ROUNDS = 12;
-const REQUEST_TIMEOUT_MS = 60000;
+const MAX_ROUNDS = 10;
+const MAX_SEARCHES = 4;
 
-const SECTIONS = [
-  ['how_it_was_created', 'How it was created'],
-  ['how_it_spread', 'How it spread'],
-  ['what_it_means', 'What it means'],
-  ['where_it_is_now', 'Where it is now'],
-];
-
-const TOOLS = [{
+const RESEARCH_TOOLS = [{
   functionDeclarations: [
     {
+      name: 'web_search',
+      description: 'Search the web (Google) about a meme and get back a short factual brief with sources. Use it for anything recent, anything you are unsure about, or to look up another name.',
+      parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+    },
+    {
       name: 'find_existing_memes',
-      description: 'Search Meme Encyclopedia for articles that already exist. Use it with the meme\'s best-known name and its other names before writing anything, because the reader may have searched an alternate name of a meme that already has an article.',
-      parameters: {
-        type: 'object',
-        properties: { query: { type: 'string', description: 'A name to look for.' } },
-        required: ['query'],
-      },
+      description: 'Search Meme Encyclopedia for pages that already exist, by name.',
+      parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
     },
     {
       name: 'use_existing_meme',
-      description: 'Finish: the search is another name for a meme that already has an article. The search is saved as one of its alternate names. Only use a slug returned by find_existing_memes.',
-      parameters: {
-        type: 'object',
-        properties: {
-          slug: { type: 'string', description: 'The existing article\'s slug.' },
-        },
-        required: ['slug'],
-      },
+      description: 'Finish: the search is another name for a meme that already has a page. Only use a slug from find_existing_memes or the existing pages you were given.',
+      parameters: { type: 'object', properties: { slug: { type: 'string' } }, required: ['slug'] },
     },
     {
       name: 'search_images',
-      description: 'Find pictures of a meme on Imgflip (popular templates), Wikipedia and Wikimedia Commons. Returns candidates with an id, source, title and size. You cannot see the pictures, so judge them by title and source. Try the best-known name, other names, or the template name.',
-      parameters: {
-        type: 'object',
-        properties: { query: { type: 'string' } },
-        required: ['query'],
-      },
+      description: 'Find pictures on Imgflip (popular templates), Wikipedia and Wikimedia Commons. Returns candidates with an id, source, title and size. You cannot see them, so judge by title and source.',
+      parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
     },
     {
       name: 'check_image_url',
-      description: 'Check a direct https link to a picture you are confident shows this meme (for example on i.imgflip.com, i.kym-cdn.com or upload.wikimedia.org). If it is a working picture you get an id to use in publish_article.',
+      description: 'Check a direct https link to a picture you are confident shows this meme (for example one found in web research, or on i.imgflip.com, i.kym-cdn.com or upload.wikimedia.org). Returns an id if it is a working picture.',
       parameters: {
         type: 'object',
-        properties: {
-          url: { type: 'string' },
-          description: { type: 'string', description: 'What the picture shows.' },
-        },
+        properties: { url: { type: 'string' }, description: { type: 'string', description: 'What the picture shows.' } },
         required: ['url', 'description'],
       },
     },
     {
       name: 'decline_meme',
       description: 'Finish: the meme (or the search itself) is too inappropriate for the encyclopedia.',
-      parameters: {
-        type: 'object',
-        properties: { reason: { type: 'string', description: 'A short private note on why. Never shown to readers.' } },
-        required: ['reason'],
-      },
+      parameters: { type: 'object', properties: { reason: { type: 'string', description: 'Private note. Never shown.' } }, required: ['reason'] },
     },
     {
       name: 'report_unknown',
-      description: 'Finish: the search is not a meme you have reliable knowledge of (gibberish, an ordinary phrase, a person or thing with no meme history, or something too obscure to describe accurately).',
-      parameters: {
-        type: 'object',
-        properties: { reason: { type: 'string', description: 'A short private note. Never shown to readers.' } },
-        required: ['reason'],
-      },
+      description: 'Finish: the search is not a meme (no evidence of it as a meme in the research, gibberish, or an ordinary phrase).',
+      parameters: { type: 'object', properties: { reason: { type: 'string', description: 'Private note. Never shown.' } }, required: ['reason'] },
     },
     {
-      name: 'publish_article',
-      description: 'Finish: publish the article. Plain text only, no markdown, no emoji. Separate paragraphs with a blank line.',
+      name: 'start_article',
+      description: 'Finish: start the page. The text is written next, so only give the details here.',
       parameters: {
         type: 'object',
         properties: {
           title: { type: 'string', description: 'The meme\'s best-known name, in title case.' },
           aliases: { type: 'array', items: { type: 'string' }, description: 'Other names people use for it, including the reader\'s search if it differs from the title. Up to 8.' },
-          tags: { type: 'array', items: { type: 'string' }, description: '3 to 8 short lowercase tags, e.g. "image macro", "reaction", "2010s", "tiktok".' },
-          type: { type: 'string', description: 'What kind of meme it is, e.g. "Image macro", "Reaction image", "Catchphrase", "Video", "Exploitable", "Song", "Character".' },
+          tags: { type: 'array', items: { type: 'string' }, description: '3 to 8 short lowercase tags, e.g. "image macro", "reaction", "2020s", "tiktok".' },
+          type: { type: 'string', description: 'E.g. "Image macro", "Reaction image", "Catchphrase", "Video", "Exploitable", "Song", "Trend".' },
           year: { type: 'integer', description: 'The year it first appeared, or your best estimate.' },
-          origin: { type: 'string', description: 'Where it started, e.g. "4chan", "Vine", "a 2009 episode of The Office". Short.' },
-          creator: { type: 'string', description: 'Who made or started it, if known. Use "Unknown" if not.' },
-          summary: { type: 'string', description: '2 to 4 sentences: what the meme is and why people know it.' },
-          how_it_was_created: { type: 'string', description: 'The origin story. 1 to 3 paragraphs.' },
-          how_it_spread: { type: 'string', description: 'How it caught on and travelled. 1 to 3 paragraphs.' },
-          what_it_means: { type: 'string', description: 'How people use it and what it signals. 1 to 2 paragraphs.' },
-          notable_examples: { type: 'array', items: { type: 'string' }, description: '3 to 6 one-sentence examples of well-known uses or variations.' },
-          where_it_is_now: { type: 'string', description: 'Its legacy and current status. 1 to 2 paragraphs.' },
-          cover_image_id: { type: 'string', description: 'Image id for the search results thumbnail: the clearest picture of the meme itself. Empty string if none found.' },
-          cover_alt: { type: 'string', description: 'Alt text for the cover image.' },
-          hero_image_id: { type: 'string', description: 'Image id for the picture at the top of the article. Prefer a different picture from the cover when a good one exists. Empty string if none found.' },
-          hero_alt: { type: 'string', description: 'Alt text for the top image.' },
-          hero_caption: { type: 'string', description: 'A short caption for the top image.' },
+          origin: { type: 'string', description: 'Where it started, short. E.g. "4chan", "TikTok", "a 2009 episode of The Office".' },
+          creator: { type: 'string', description: 'Who made or started it, or "Unknown".' },
+          cover_image_id: { type: 'string', description: 'Image id for the search results picture: the clearest picture of the meme itself. Empty string if none.' },
+          cover_alt: { type: 'string' },
+          hero_image_id: { type: 'string', description: 'Image id for the picture at the top of the page. Prefer a different good picture from the cover; otherwise reuse the cover. Empty string if none.' },
+          hero_alt: { type: 'string' },
+          hero_caption: { type: 'string', description: 'A short caption for the top picture.' },
         },
-        required: ['title', 'aliases', 'tags', 'type', 'year', 'origin', 'creator', 'summary', 'how_it_was_created',
-          'how_it_spread', 'what_it_means', 'notable_examples', 'where_it_is_now', 'cover_image_id', 'cover_alt',
-          'hero_image_id', 'hero_alt', 'hero_caption'],
+        required: ['title', 'aliases', 'tags', 'type', 'year', 'origin', 'creator', 'cover_image_id', 'cover_alt', 'hero_image_id', 'hero_alt', 'hero_caption'],
       },
     },
   ],
 }];
 
-function systemPrompt(query) {
-  return `You are the researcher, writer and editor for Meme Encyclopedia, a friendly reference site that explains internet memes. A reader searched for: "${query}". Work out which meme they mean, then finish by calling exactly one of publish_article, use_existing_meme, decline_meme or report_unknown. Only ever respond with tool calls.
+function researchPrompt(query) {
+  return `You research memes for Meme Encyclopedia, a friendly reference site that explains internet memes. A reader searched for: "${query}". Work out which meme they mean and finish by calling exactly one of start_article, use_existing_meme, decline_meme or report_unknown. Only ever respond with tool calls, and call several tools at once when you can.
 
-1. Identify the meme. Allow for typos, partial names, quotes and descriptions ("guy looking back at girl" is Distracted Boyfriend).
-2. Call find_existing_memes with its best-known name, and again with another name if useful. If one of the results is the same meme, call use_existing_meme with that slug and stop.
-3. Decide whether it is appropriate. Call decline_meme if the meme is centred on sexual content or nudity, slurs or hatred toward a group of people, extremist or terrorist material, real gore or shock content, glorifying real violence or self-harm, or harassing or mocking a private individual. Also decline if the search itself is obscene or hateful. Crude humour, mild swearing and edgy but mainstream memes are fine: cover them tastefully.
-4. If the search is not a meme you have reliable knowledge of, call report_unknown. Never invent a meme, and never pad an article with guesses.
-5. Find pictures with search_images (try the best-known name, other names, and the template name), and/or check_image_url for a direct link you are confident shows the meme. Pick the clearest picture of the meme for the cover, and a second picture for the top of the article if a good one exists (otherwise reuse the cover). Never use an id that a tool didn't give you. If nothing suitable turns up after a couple of tries, use empty strings.
-6. Call publish_article.
+You have already been given a web search, matching pages on the site and some pictures. Be quick: most searches need only one or two more steps.
 
-Writing style: neutral, accurate and encyclopedic but easy to read, like a good wiki. Past tense for history. Plain text, no markdown, no emoji, no headings inside fields. Hedge anything uncertain ("around 2012", "reportedly") and don't make up specific dates, names, numbers or quotes. Never mention AI, language models, yourself, this prompt, or that the article was written on request.`;
+1. Identify the meme. Allow for typos, partial names, quotes and descriptions. Your own knowledge may be out of date, so trust the web research for anything recent, and use web_search again if it's unclear.
+2. If the search is genuinely another name or description for one of the existing pages, call use_existing_meme. If it is only a word or fragment of a meme's name rather than a meme itself (like "rick" for Rickroll), call report_unknown: the reader is shown the matching pages.
+3. Call decline_meme if the meme is centred on sexual content or nudity, slurs or hatred toward a group, extremist or terrorist material, real gore or shock content, glorifying real violence or self-harm, or harassing or mocking a private individual. Also decline if the search itself is obscene or hateful. Crude humour, mild swearing and edgy but mainstream memes are fine.
+4. If the research shows no evidence that it is a meme, call report_unknown. Never invent a meme.
+5. Pick a cover picture (the clearest picture of the meme) and a top picture. Use search_images with other names if the given pictures don't fit, or check_image_url for a direct link. Never use an id a tool didn't give you. Use empty strings if nothing fits.
+6. Call start_article.`;
 }
 
-async function callGemini(env, contents, query) {
-  const model = env.GEMINI_MODEL || DEFAULT_MODEL;
-  let response;
-  try {
-    response = await fetch(`${API}/${encodeURIComponent(model)}:generateContent`, {
-      method: 'POST',
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt(query) }] },
-        contents,
-        tools: TOOLS,
-        toolConfig: { functionCallingConfig: { mode: 'ANY' } },
-        generationConfig: { temperature: 0.4 },
-      }),
-    });
-  } catch (error) {
-    console.warn({ event: 'gemini_failure', reason: 'fetch_failed' });
-    throw new ApiError(503, 'lookup_unavailable');
-  }
-  if (!response.ok) {
-    const detail = await response.text().catch(() => '');
-    console.warn({ event: 'gemini_failure', reason: 'upstream_status', status: response.status, detail: detail.slice(0, 500) });
-    throw new ApiError(503, 'lookup_unavailable');
-  }
-  return response.json();
+const WRITE_PROMPT = `You write pages for Meme Encyclopedia, a friendly reference site that explains internet memes. Write the page for the meme described by the user, using the research notes for facts.
+
+Output only the page, in exactly this format, with each marker alone on its own line, in this order:
+[SUMMARY]
+2 to 4 sentences: what the meme is and why people know it.
+[HOW_IT_WAS_CREATED]
+The origin story, 1 to 3 paragraphs.
+[HOW_IT_SPREAD]
+How it caught on and travelled, 1 to 3 paragraphs.
+[WHAT_IT_MEANS]
+How people use it and what it signals, 1 or 2 paragraphs.
+[NOTABLE_EXAMPLES]
+3 to 6 lines, each starting with "- ", one sentence each.
+[WHERE_IT_IS_NOW]
+Its legacy and current status, 1 or 2 paragraphs.
+
+Style: neutral, accurate and encyclopedic but easy to read, like a good wiki. Past tense for history. Plain text: no markdown, no bold, no headings, no emoji, no links, no citations. Put a blank line between paragraphs. Hedge anything uncertain ("around 2012", "reportedly"), and don't make up dates, names, numbers or quotes the research doesn't support. Never mention AI, yourself, research notes, sources or searching.`;
+
+function oneLine(value, max) {
+  return cleanText(value, max).replace(/\n+/g, ' ');
 }
 
-function blocked(body) {
-  const candidate = body && body.candidates && body.candidates[0];
-  return Boolean(
-    (body && body.promptFeedback && body.promptFeedback.blockReason) ||
-    (candidate && ['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII'].includes(candidate.finishReason)),
-  );
+// Checks start_article's details. Returns { details } or { errors }.
+export function readDetails(args, images, query) {
+  const errors = [];
+  const title = oneLine(args.title, 100);
+  if (!title) errors.push('title is required');
+  const tags = cleanList(args.tags, 8, 30).map((t) => t.toLowerCase());
+  if (tags.length < 2) errors.push('give at least 3 tags');
+
+  const image = (id, alt, caption) => {
+    if (!id) return null;
+    const found = images.get(String(id));
+    if (!found) {
+      errors.push(`unknown image id "${id}": use an id a tool gave you, or an empty string`);
+      return null;
+    }
+    return {
+      url: found.url, source: found.source, width: found.width || null, height: found.height || null,
+      alt: oneLine(alt, 200) || title,
+      ...(caption !== undefined ? { caption: oneLine(caption, 240) } : {}),
+    };
+  };
+  const cover = image(args.cover_image_id, args.cover_alt);
+  const hero = image(args.hero_image_id, args.hero_alt, args.hero_caption) || (cover ? { ...cover, caption: '' } : null);
+  if (errors.length) return { errors };
+
+  const aliases = cleanList([...(Array.isArray(args.aliases) ? args.aliases : []), query], 9, 100)
+    .filter((a) => normalize(a) !== normalize(title));
+  const year = Number.isInteger(args.year) && args.year >= 1980 && args.year <= new Date().getUTCFullYear() ? args.year : null;
+  return {
+    details: {
+      title, aliases, tags, year,
+      type: oneLine(args.type, 40) || null,
+      origin: oneLine(args.origin, 120) || null,
+      creator: oneLine(args.creator, 120) || null,
+      cover, hero,
+    },
+  };
+}
+
+// A page with its details and no text yet.
+export function emptyArticle(slug, details) {
+  return {
+    slug, ...details,
+    summary: '',
+    sections: SECTIONS.filter((s) => s.key !== 'summary').map((s) => ({ key: s.key, heading: s.heading, body: '' })),
+    createdAt: Date.now(),
+  };
+}
+
+// The finished page from the streamed text. Returns { article } or { errors }.
+export function finishArticle(article, text) {
+  const errors = [];
+  const summary = cleanText(text.summary, 900);
+  if (summary.length < 40) errors.push('summary');
+  const sections = SECTIONS.filter((s) => s.key !== 'summary').map((s) => (s.list
+    ? { key: s.key, heading: s.heading, list: cleanList(listItems(text[s.key]), 6, 400) }
+    : { key: s.key, heading: s.heading, body: cleanText(text[s.key], 3500) }));
+  const filled = sections.filter((s) => (s.list ? s.list.length : s.body.length >= 40)).length;
+  if (filled < 3) errors.push('sections');
+  if (errors.length) return { errors };
+  return { article: { ...article, summary, sections, createdAt: Date.now() } };
 }
 
 async function uniqueSlug(db, title) {
@@ -177,151 +204,217 @@ async function uniqueSlug(db, title) {
   return `${base}-${Date.now().toString(36)}`;
 }
 
-export function buildArticle(args, images, slug) {
-  const errors = [];
-  const title = cleanText(args.title, 100).replace(/\n+/g, ' ');
-  if (!title) errors.push('title is required');
-  const summary = cleanText(args.summary, 900);
-  if (summary.length < 40) errors.push('summary is too short');
-  const sections = SECTIONS.map(([key, heading]) => ({ key, heading, body: cleanText(args[key], 3500) }));
-  sections.forEach((s) => { if (s.body.length < 40) errors.push(`${s.key} is too short`); });
-  const examples = cleanList(args.notable_examples, 6, 400);
-  const tags = cleanList(args.tags, 8, 30).map((t) => t.toLowerCase());
-  if (tags.length < 2) errors.push('give at least 3 tags');
-
-  const image = (id, alt, caption) => {
-    if (!id) return null;
-    const found = images.get(String(id));
-    if (!found) {
-      errors.push(`unknown image id "${id}"; use an id from search_images or check_image_url, or an empty string`);
-      return null;
-    }
-    return {
-      url: found.url, source: found.source, width: found.width || null, height: found.height || null,
-      alt: cleanText(alt, 200).replace(/\n+/g, ' ') || title,
-      ...(caption !== undefined ? { caption: cleanText(caption, 240).replace(/\n+/g, ' ') } : {}),
-    };
-  };
-  const cover = image(args.cover_image_id, args.cover_alt);
-  const hero = image(args.hero_image_id, args.hero_alt, args.hero_caption) || (cover ? { ...cover, caption: '' } : null);
-
-  const year = Number.isInteger(args.year) && args.year >= 1980 && args.year <= new Date().getUTCFullYear() ? args.year : null;
-  const aliases = cleanList(args.aliases, 8, 100).filter((a) => normalize(a) !== normalize(title));
-
-  if (errors.length) return { errors };
-  return {
-    article: {
-      slug, title, aliases, tags,
-      type: cleanText(args.type, 40).replace(/\n+/g, ' ') || null,
-      year,
-      origin: cleanText(args.origin, 120).replace(/\n+/g, ' ') || null,
-      creator: cleanText(args.creator, 120).replace(/\n+/g, ' ') || null,
-      summary,
-      sections: [
-        ...sections.slice(0, 3),
-        { key: 'notable_examples', heading: 'Notable examples', list: examples },
-        sections[3],
-      ],
-      cover,
-      hero,
-      createdAt: Date.now(),
-    },
-  };
+function describeResearch(item) {
+  if (item.blocked) return `Web search "${item.query}": blocked for safety reasons.`;
+  if (item.error) return `Web search "${item.query}": ${item.error}`;
+  const sources = item.sources.map((s) => `- ${s.title} ${s.url}`).join('\n');
+  return `Web search "${item.query}":\n${item.brief}${sources ? `\nSources:\n${sources}` : ''}`;
 }
 
-// Returns { status: 'article', meme } | { status: 'declined' } | { status: 'unknown' }.
-export async function writeArticle(env, db, query) {
-  if (!env.GEMINI_API_KEY) throw new ApiError(503, 'lookup_unavailable');
+// A quick yes or no for a search that only partly matches existing pages: is it a meme
+// in its own right ("Rick Astley Dancing"), or just a word or fragment ("rick" when the
+// reader wants Rickroll)? Fragments skip the research and show the matching pages.
+// If the check fails for any reason, it counts as a meme and the research goes ahead.
+export async function isFragment(env, query, matches) {
+  try {
+    const body = await generate(env, {
+      contents: [{
+        role: 'user',
+        parts: [{
+          text: `A reader searched a meme encyclopedia for "${query}". It has pages for: ${JSON.stringify(matches.map((m) => m.title))}.\n` +
+            'Is the search itself the name, catchphrase or a common description of one specific meme or viral trend, ' +
+            'or is it just a word, name or fragment that only appears in those page titles (like "rick" for "Rickroll", or "cat")? ' +
+            'Answer fragment only if you are confident it is not a meme on its own.',
+        }],
+      }],
+      generationConfig: {
+        thinkingConfig: { thinkingLevel: 'minimal' },
+        responseMimeType: 'application/json',
+        responseSchema: { type: 'object', properties: { verdict: { type: 'string', enum: ['meme', 'fragment'] } }, required: ['verdict'] },
+      },
+    });
+    const text = body.candidates[0].content.parts.filter((p) => !p.thought).map((p) => p.text || '').join('');
+    return JSON.parse(text).verdict === 'fragment';
+  } catch {
+    return false;
+  }
+}
 
-  const images = new Map();
-  let imageCount = 0;
+// Phase 1. Returns the finishing tool call's outcome.
+async function research(env, db, query, state, prefetch) {
+  const images = state.images;
   const remember = (image) => {
-    const id = `img${++imageCount}`;
+    const id = `img${images.size + 1}`;
     images.set(id, image);
     return id;
   };
+  const imageList = (found) => found.map((image) => ({
+    id: remember(image), source: image.source, title: image.title, width: image.width, height: image.height,
+  }));
 
-  const contents = [{ role: 'user', parts: [{ text: `Search: ${query}` }] }];
+  const [web, existing, pictures] = await Promise.all([prefetch.web, prefetch.existing, prefetch.pictures]);
+  state.research.push(web);
+  let searches = 1;
+
+  const contents = [{
+    role: 'user',
+    parts: [{
+      text: [
+        `Search: ${query}`,
+        '',
+        describeResearch(web),
+        '',
+        `Existing pages that might match: ${JSON.stringify(existing.results.map((c) => ({ slug: c.slug, title: c.title, aliases: c.aliases, year: c.year })))}`,
+        '',
+        `Pictures found for "${query}": ${JSON.stringify(imageList(pictures))}`,
+      ].join('\n'),
+    }],
+  }];
 
   for (let round = 0; round < MAX_ROUNDS; round++) {
-    const body = await callGemini(env, contents, query);
+    const body = await generate(env, {
+      systemInstruction: { parts: [{ text: researchPrompt(query) }] },
+      contents,
+      tools: RESEARCH_TOOLS,
+      toolConfig: { functionCallingConfig: { mode: 'ANY' } },
+      generationConfig: QUICK,
+    });
     if (blocked(body)) return { status: 'declined' };
     const content = body.candidates && body.candidates[0] && body.candidates[0].content;
     const calls = ((content && content.parts) || []).filter((p) => p.functionCall);
     if (!calls.length) {
       contents.push(content || { role: 'model', parts: [{ text: '' }] });
-      contents.push({ role: 'user', parts: [{ text: 'Respond only with a tool call.' }] });
+      contents.push({ role: 'user', parts: [{ text: 'Respond only with tool calls.' }] });
       continue;
     }
-    // Send the model's turn back exactly as it came, including any thought signatures.
+    // The model's turn goes back exactly as it came, thought signatures included.
     contents.push(content);
 
-    const replies = [];
-    for (const part of calls) {
+    const replies = await Promise.all(calls.map(async (part) => {
       const { name, args = {}, id } = part.functionCall;
-      let result;
+      const reply = (response) => ({ functionResponse: { ...(id ? { id } : {}), name, response } });
       switch (name) {
+        case 'web_search': {
+          if (searches >= MAX_SEARCHES) return reply({ error: 'No more web searches. Decide with what you have.' });
+          searches++;
+          const found = await webSearch(env, String(args.query || query).slice(0, 150));
+          state.research.push(found);
+          return reply({ result: describeResearch(found) });
+        }
         case 'find_existing_memes': {
           const found = await search(db, String(args.query || ''), 5);
-          result = {
-            matches: found.results.map((c) => ({
-              slug: c.slug, title: c.title, aliases: c.aliases, year: c.year, summary: c.summary,
-            })),
-          };
-          break;
-        }
-        case 'use_existing_meme': {
-          const article = await getMeme(db, String(args.slug || ''));
-          if (!article) {
-            result = { error: 'No article has that slug. Use a slug from find_existing_memes.' };
-            break;
-          }
-          await addAliases(db, article.slug, [query]);
-          return { status: 'article', meme: article, card: toCard(article, query) };
+          return reply({ matches: found.results.map((c) => ({ slug: c.slug, title: c.title, aliases: c.aliases, year: c.year, summary: c.summary })) });
         }
         case 'search_images': {
           const found = await searchImages(String(args.query || '').slice(0, 100));
-          result = {
-            images: found.map((image) => ({
-              id: remember(image), source: image.source, title: image.title,
-              width: image.width, height: image.height,
-            })),
-          };
-          if (!found.length) result.note = 'Nothing found. Try another name, or check_image_url.';
-          break;
+          return reply(found.length ? { images: imageList(found) } : { images: [], note: 'Nothing found. Try another name, or check_image_url.' });
         }
         case 'check_image_url': {
           const checked = await checkImageUrl(String(args.url || ''));
-          result = checked.ok
+          return reply(checked.ok
             ? { ok: true, id: remember({ url: checked.url, source: new URL(checked.url).hostname, title: String(args.description || '').slice(0, 160) }) }
-            : { ok: false, reason: checked.reason };
-          break;
+            : { ok: false, reason: checked.reason });
+        }
+        case 'use_existing_meme': {
+          const article = await getMeme(db, String(args.slug || ''));
+          if (!article) return reply({ error: 'No page has that slug.' });
+          return { finish: { status: 'existing', article } };
         }
         case 'decline_meme':
           console.log({ event: 'lookup_declined', reason: String(args.reason || '').slice(0, 300) });
-          return { status: 'declined' };
+          return { finish: { status: 'declined' } };
         case 'report_unknown':
-          return { status: 'unknown' };
-        case 'publish_article': {
-          const slug = await uniqueSlug(db, String(args.title || query));
-          const built = buildArticle(args, images, slug);
-          if (built.errors) {
-            result = { error: 'Not published. Fix these and call publish_article again.', problems: built.errors };
-            break;
-          }
-          // The search becomes another name for it, so it's found straight away next time.
-          const extra = normalize(query) !== normalize(built.article.title) ? [query] : [];
-          await saveMeme(db, built.article, extra);
-          return { status: 'article', meme: built.article, card: toCard(built.article, extra[0] || null) };
+          return { finish: { status: 'unknown' } };
+        case 'start_article': {
+          const read = readDetails(args, images, query);
+          if (read.errors) return reply({ error: 'Not started. Fix these and call start_article again.', problems: read.errors });
+          return { finish: { status: 'start', details: read.details } };
         }
         default:
-          result = { error: `There is no tool called ${name}.` };
+          return reply({ error: `There is no tool called ${name}.` });
       }
-      replies.push({ functionResponse: { ...(id ? { id } : {}), name, response: result } });
-    }
+    }));
+
+    const finish = replies.find((r) => r.finish);
+    if (finish) return finish.finish;
     contents.push({ role: 'user', parts: replies });
   }
-
   console.warn({ event: 'gemini_failure', reason: 'too_many_rounds' });
   throw new ApiError(503, 'lookup_unavailable');
+}
+
+// Phase 2. Streams the text and returns the finished, saved page.
+async function write(env, db, query, details, state, emit) {
+  // The same meme under the same name already has a page: use it.
+  const sameName = await search(db, details.title, 1);
+  if (sameName.exact && normalize(sameName.exact.title) === normalize(details.title)) {
+    const article = await getMeme(db, sameName.exact.slug);
+    if (article) return { existing: article };
+  }
+
+  const slug = await uniqueSlug(db, details.title);
+  const article = emptyArticle(slug, details);
+  emit({ type: 'start', meme: article, card: toCard(article, normalize(query) !== normalize(article.title) ? query : null) });
+
+  const parser = new SectionStream((key, text) => emit({ type: 'delta', key, text }));
+  const notes = state.research.map(describeResearch).join('\n\n');
+  const result = await streamText(env, {
+    systemInstruction: { parts: [{ text: WRITE_PROMPT }] },
+    contents: [{
+      role: 'user',
+      parts: [{
+        text: `The meme:\n${JSON.stringify({ ...details, cover: undefined, hero: undefined }, null, 1)}\n\nResearch notes:\n${notes || 'None.'}`,
+      }],
+    }],
+    generationConfig: QUICK,
+  }, (text) => parser.push(text));
+  const text = parser.end();
+  if (result.blocked && !text.summary) return { declined: true };
+
+  const finished = finishArticle(article, text);
+  if (finished.errors) {
+    console.warn({ event: 'gemini_failure', reason: 'incomplete_article', missing: finished.errors });
+    throw new ApiError(503, 'lookup_unavailable');
+  }
+  await saveMeme(db, finished.article, [query]);
+  return { article: finished.article };
+}
+
+export async function writeArticle(env, db, query, emit) {
+  if (!env.GEMINI_API_KEY) throw new ApiError(503, 'lookup_unavailable');
+  const state = { images: new Map(), research: [] };
+
+  // Everything worth knowing up front, fetched at the same time.
+  const prefetch = {
+    web: webSearch(env, query),
+    existing: search(db, query, 5).catch(() => ({ results: [] })),
+    pictures: searchImages(query).catch(() => []),
+  };
+  const partial = await prefetch.existing;
+  if (partial.results.length && await isFragment(env, query, partial.results)) {
+    emit({ type: 'unknown' });
+    return { status: 'unknown' };
+  }
+
+  const found = await research(env, db, query, state, prefetch);
+  const useExisting = async (article) => {
+    await addAliases(db, article.slug, [query]);
+    emit({ type: 'article', meme: article, card: toCard(article, query) });
+    return { status: 'article', slug: article.slug };
+  };
+  if (found.status === 'existing') return useExisting(found.article);
+  if (found.status === 'declined' || found.status === 'unknown') {
+    emit({ type: found.status });
+    return { status: found.status };
+  }
+
+  const written = await write(env, db, query, found.details, state, emit);
+  if (written.existing) return useExisting(written.existing);
+  if (written.declined) {
+    emit({ type: 'declined' });
+    return { status: 'declined' };
+  }
+  const card = toCard(written.article, normalize(query) !== normalize(written.article.title) ? query : null);
+  emit({ type: 'done', meme: written.article, card });
+  return { status: 'article', slug: written.article.slug };
 }
