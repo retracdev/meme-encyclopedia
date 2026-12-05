@@ -36,18 +36,19 @@ const SCHEMA = [
   )`,
 ];
 
-const ready = new WeakMap(); // DB binding -> schema promise
+// Databases whose tables are known to exist. This must hold plain values, never promises:
+// Workers can't settle a promise in a different request from the one that created it.
+// Two first requests may both create the tables, which is harmless (IF NOT EXISTS).
+const ready = new WeakSet();
 
-export function database(env) {
+export async function database(env) {
   const db = env.DB;
   if (!db) throw new ApiError(503, 'database_unavailable');
   if (!ready.has(db)) {
-    ready.set(db, db.batch(SCHEMA.map((sql) => db.prepare(sql))).catch((error) => {
-      ready.delete(db);
-      throw error;
-    }));
+    await db.batch(SCHEMA.map((sql) => db.prepare(sql)));
+    ready.add(db);
   }
-  return ready.get(db).then(() => db);
+  return db;
 }
 
 function parse(row) {
@@ -173,6 +174,19 @@ export async function saveMeme(db, article, extraNames = []) {
 
 export async function getLookup(db, key) {
   return db.prepare('SELECT outcome, slug, created_at FROM lookups WHERE query_key = ?').bind(key).first();
+}
+
+// Marks a search as being looked into right now. Returns false if another request already
+// is (and started less than staleMs ago), so two requests don't write two pages. This lives
+// in the database because requests can't wait on each other's promises in Workers.
+export async function claimLookup(db, key, staleMs) {
+  const now = Date.now();
+  const result = await db.prepare(`INSERT INTO lookups (query_key, outcome, slug, created_at) VALUES (?1, 'working', NULL, ?2)
+    ON CONFLICT(query_key) DO UPDATE SET outcome = 'working', slug = NULL, created_at = ?2
+    WHERE lookups.outcome != 'working' OR lookups.created_at < ?3`)
+    .bind(key, now, now - staleMs).run();
+  const changes = result && result.meta && typeof result.meta.changes === 'number' ? result.meta.changes : result && result.changes;
+  return changes > 0;
 }
 
 export async function setLookup(db, key, outcome, slug = null) {

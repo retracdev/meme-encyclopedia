@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
-import { addAliases, database, getMeme, recent, saveMeme, search, setLookup, getLookup, similarPages } from '../server/db.js';
+import { addAliases, database, getMeme, recent, saveMeme, search, setLookup, getLookup, similarPages, claimLookup } from '../server/db.js';
 import { lookupState } from '../server/lookup.js';
 import { safeImageUrl } from '../server/images.js';
 import { cleanList, cleanText, normalize, searchKey, slugify } from '../server/text.js';
@@ -120,6 +120,25 @@ describe('database', () => {
     const similar = await similarPages(db, ['Sixty Seven Kids', 'six seven kids', '67 kid']);
     expect(similar.map((r) => r.slug)).toEqual(['67']);
     expect(await similarPages(db, ['Totally New Meme'])).toEqual([]);
+  });
+
+  test('only one request looks into a search at a time', async () => {
+    const db = await database({ DB: fakeD1() });
+    expect(await claimLookup(db, 'jupiter', 60000)).toBe(true);
+    expect(await claimLookup(db, 'jupiter', 60000)).toBe(false); // someone's on it
+    expect(await claimLookup(db, 'jupiter', -1)).toBe(true); // they took too long
+    await setLookup(db, 'jupiter', 'failed');
+    expect(await claimLookup(db, 'jupiter', 60000)).toBe(true); // they gave up
+    await setLookup(db, 'jupiter', 'article', 'jupiter');
+    expect(await claimLookup(db, 'other', 60000)).toBe(true);
+  });
+
+  test('database() is safe to call from many requests', async () => {
+    const env = { DB: fakeD1() };
+    const [a, b] = await Promise.all([database(env), database(env)]);
+    expect(a).toBe(env.DB);
+    expect(b).toBe(env.DB);
+    expect(await database(env)).toBe(env.DB);
   });
 
   test('remembers lookups', async () => {
