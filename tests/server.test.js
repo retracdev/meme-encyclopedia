@@ -198,3 +198,35 @@ describe('SectionStream', () => {
     expect(listItems('- One\n* Two\n3. Three\n\n')).toEqual(['One', 'Two', 'Three']);
   });
 });
+
+describe('Gemini errors', () => {
+  test('a rate limit comes back with what Gemini said and how long to wait', async () => {
+    const { generate } = await import('../server/gemini.js');
+    const { describeError } = await import('../server/http.js');
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      error: {
+        code: 429, status: 'RESOURCE_EXHAUSTED', message: 'You exceeded your current quota.',
+        details: [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '30.5s' }],
+      },
+    }), { status: 429 });
+    try {
+      const error = await generate({ GEMINI_API_KEY: 'x', GEMINI_MODEL: 'test-model' }, {}, 'Research').catch((e) => e);
+      const described = describeError(error);
+      expect(described.status).toBe(429);
+      expect(described.error).toBe('rate_limited');
+      expect(described.detail).toMatchObject({
+        source: 'Gemini', step: 'Research', model: 'test-model', httpStatus: 429,
+        status: 'RESOURCE_EXHAUSTED', message: 'You exceeded your current quota.', retryAfterSeconds: 31,
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  test('unexpected errors keep their message', async () => {
+    const { describeError } = await import('../server/http.js');
+    const described = describeError(new Error('D1_ERROR: no such table'));
+    expect(described).toMatchObject({ status: 500, error: 'server_error', detail: { message: 'D1_ERROR: no such table' } });
+  });
+});

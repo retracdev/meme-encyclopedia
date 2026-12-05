@@ -1,9 +1,9 @@
 // POST /api/lookup { q }  Looks further into a search that has no page yet.
 // Answers with a stream of server-sent events, one JSON object each (see server/writer.js),
 // so a new page can be shown while it's still being written. Ends with an error event
-// ({ type: 'error', code }) if something goes wrong.
+// ({ type: 'error', code, detail }) if something goes wrong. The page shows detail to the owner only.
 import { database } from '../../server/db.js';
-import { ApiError, handler } from '../../server/http.js';
+import { ApiError, describeError, handler } from '../../server/http.js';
 import { lookUp } from '../../server/lookup.js';
 import { cleanQuery } from '../../server/text.js';
 
@@ -25,8 +25,8 @@ export const onRequestPost = handler(async ({ request, env, waitUntil }) => {
   // Keeps going if the reader leaves, so the page still gets finished and saved.
   const work = lookUp(env, db, query, send)
     .catch((error) => {
-      if (!(error instanceof ApiError)) console.error({ event: 'lookup_failed', message: error && error.message });
-      send({ type: 'error', code: error instanceof ApiError ? error.code : 'server_error' });
+      const { error: code, detail } = describeError(error);
+      send({ type: 'error', code, detail });
     })
     .finally(() => writer.close().catch(() => {}));
   waitUntil(work);
