@@ -109,6 +109,9 @@ export async function search(db, query, limit = 20) {
       (SELECT x.alias FROM aliases x WHERE x.slug = m.slug AND x.alias_key = ?1) AS matched
     FROM memes m JOIN aliases a ON a.slug = m.slug
     WHERE a.alias_key LIKE ?3 ESCAPE '\\' OR m.search_text LIKE ?3 ESCAPE '\\'
+      -- A page whose name is a whole word or phrase inside the search: "67 kids" finds "67".
+      -- Keys only ever hold letters, numbers and single spaces, so they're safe in LIKE.
+      OR (length(a.alias_key) >= 2 AND (' ' || ?1 || ' ') LIKE ('% ' || a.alias_key || ' %'))
     GROUP BY m.slug
     ORDER BY rank, m.views DESC, m.created_at DESC
     LIMIT ?4`).bind(key, prefix, like, limit).all();
@@ -125,6 +128,17 @@ export async function search(db, query, limit = 20) {
     cards.push(card);
   }
   return { key, exact, results: cards };
+}
+
+// Pages that look like they could be the same meme as any of these names.
+export async function similarPages(db, names, limit = 8) {
+  const seen = new Map();
+  for (const name of names.slice(0, 10)) {
+    for (const card of (await search(db, name, 5)).results) {
+      if (!seen.has(card.slug)) seen.set(card.slug, card);
+    }
+  }
+  return [...seen.values()].slice(0, limit);
 }
 
 export async function slugTaken(db, slug) {

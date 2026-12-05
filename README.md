@@ -10,7 +10,7 @@ Search any meme to get a page on it: a summary, how it was created, how it sprea
 - **A meme with no page yet** is written up on the spot by Gemini (Google AI Studio) in `server/writer.js`. The site doesn't label these pages: a new search shows "Digging through the archives…", then the page appears and fills in as it's written.
   - **Fragments first.** If the search only partly matches existing pages ("rick" vs. Rickrolling), a quick check decides whether it's a meme on its own. If not, the reader sees "“rick” isn't a meme on its own. Maybe you meant one of these?" (or "That's not a known meme." when nothing matches), without any research.
   - **Research** (tool calls). A Google-grounded web search, a search of existing pages and a picture search all start at once, before Gemini does anything, so newer memes past the model's cutoff are covered. Gemini can `web_search` again, `find_existing_memes`, `search_images` (Imgflip, Wikipedia, Wikimedia Commons) and `check_image_url`, then finishes with one of:
-    - `start_article`: the name, other names, tags, details and pictures.
+    - `start_article`: the name, other names, tags, details and pictures. Before it goes ahead, the server checks the title and every other name for similar pages (including pages whose name is inside the search, so "67 kids" finds "67"). If there are any, Gemini must use one of them or explicitly confirm it is a separate meme.
     - `use_existing_meme`: the search is another name for a page that already exists. It's saved as an alternate name.
     - `decline_meme`: shows "Sorry, that content is too inappropriate for us to display." The search is remembered.
     - `report_unknown`: not a meme. Retried after 3 days.

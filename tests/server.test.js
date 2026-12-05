@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
-import { addAliases, database, getMeme, recent, saveMeme, search, setLookup, getLookup } from '../server/db.js';
+import { addAliases, database, getMeme, recent, saveMeme, search, setLookup, getLookup, similarPages } from '../server/db.js';
 import { lookupState } from '../server/lookup.js';
 import { safeImageUrl } from '../server/images.js';
 import { cleanList, cleanText, normalize, searchKey, slugify } from '../server/text.js';
@@ -99,6 +99,22 @@ describe('database', () => {
 
     expect((await getMeme(db, 'doge')).title).toBe('Doge');
     expect((await recent(db)).length).toBe(2);
+  });
+
+  test('finds a page whose name is inside the search', async () => {
+    const db = await database({ DB: fakeD1() });
+    await saveMeme(db, article({ slug: '67', title: '67', aliases: ['Six Seven'], tags: ['brainrot'], summary: 'Kids shouting the numbers six seven.' }));
+    await saveMeme(db, article());
+
+    const kids = await search(db, '67 kids');
+    expect(kids.exact).toBeNull();
+    expect(kids.results.map((r) => r.slug)).toEqual(['67']);
+    // Only whole words count: "167" and "678" aren't "67".
+    expect((await search(db, '167 678')).results).toEqual([]);
+
+    const similar = await similarPages(db, ['Sixty Seven Kids', 'six seven kids', '67 kid']);
+    expect(similar.map((r) => r.slug)).toEqual(['67']);
+    expect(await similarPages(db, ['Totally New Meme'])).toEqual([]);
   });
 
   test('remembers lookups', async () => {
