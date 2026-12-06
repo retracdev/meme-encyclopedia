@@ -25,6 +25,7 @@ import { ApiError } from './http.js';
 import { addAliases, getMeme, saveMeme, search, similarPages, slugTaken, toCard } from './db.js';
 import { blocked, DEFAULT_MODEL, generate, QUICK, safetySettings, streamText, webSearch } from './gemini.js';
 import { checkImageUrl, searchImages } from './images.js';
+import { checkPictures } from './imagecheck.js';
 import { SECTIONS, SectionStream, listItems } from './sections.js';
 import { cleanList, cleanText, normalize, slugify } from './text.js';
 
@@ -378,8 +379,15 @@ async function write(env, db, query, details, state, emit) {
   }
 
   const slug = await uniqueSlug(db, details.title);
-  const article = emptyArticle(slug, details);
+  // The pictures go up only once they've been looked at (server/imagecheck.js). Until then
+  // the page shows "Loading image" in their place, and the text streams in meanwhile.
+  const pending = (image) => (image ? { pending: true } : null);
+  const article = emptyArticle(slug, { ...details, cover: pending(details.cover), hero: pending(details.hero) });
   emit({ type: 'start', meme: article, card: toCard(article, normalize(query) !== normalize(article.title) ? query : null) });
+  const pictures = checkPictures(env, { cover: details.cover, hero: details.hero }).then((checked) => {
+    emit({ type: 'images', ...checked });
+    return checked;
+  });
 
   const parser = new SectionStream((key, text) => emit({ type: 'delta', key, text }));
   const notes = state.research.map(describeResearch).join('\n\n');
@@ -405,8 +413,9 @@ async function write(env, db, query, details, state, emit) {
       message: `The page came back incomplete (missing or too short: ${finished.errors.join(', ')}).`,
     });
   }
-  await saveMeme(db, finished.article, [query]);
-  return { article: finished.article };
+  const saved = { ...finished.article, ...(await pictures) };
+  await saveMeme(db, saved, [query]);
+  return { article: saved };
 }
 
 // options.override: the owner approved a declined search, so it can't be declined again.
