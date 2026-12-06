@@ -1,7 +1,7 @@
 /*
  * Meme Encyclopedia. Checks who's visiting behind the loading screen, then either shows
- * "Coming soon" or opens the encyclopedia: home (/), search results (/search?q=) and
- * pages (/meme/:slug).
+ * "Coming soon" or opens the encyclopedia: home (/), every page A to Z (/all), search
+ * results (/search?q=) and pages (/meme/:slug).
  */
 (function () {
   'use strict';
@@ -12,7 +12,7 @@
   const ACCOUNTS = 'https://accounts.retrac.space';
   const RETURN_PARAM = 'signed-in';
 
-  const { h, dots, card, skeletonCard, notice, home, article, memeHref } = window.MemeViews;
+  const { h, dots, card, skeletonCard, notice, home, allPage, article, memeHref } = window.MemeViews;
   const api = window.MemeApi;
   const splash = window.MemeSplash;
   const $ = (id) => document.getElementById(id);
@@ -147,6 +147,9 @@
     if (path.startsWith('/meme/')) {
       masthead.classList.add('masthead--compact');
       showArticle(decodeURIComponent(path.slice(6)), signal);
+    } else if (path === '/all') {
+      masthead.classList.add('masthead--compact');
+      showAll(signal);
     } else if (path === '/search') {
       masthead.classList.add('masthead--compact');
       showSearch(new URLSearchParams(location.search).get('q') || '', signal);
@@ -314,6 +317,59 @@
       if (aborted(error, signal)) return;
       render(home([]), errorNotice(error));
     }
+  }
+
+  /* ---------- All pages ---------- */
+
+  // Every article A to Z. The next batch loads as the bottom of the list comes into view.
+  function showAll(signal) {
+    document.title = 'All memes · Meme Encyclopedia';
+    input.value = '';
+    const page = allPage();
+    render(page.el);
+    let next = 0;
+    let loading = false;
+    const sentinel = h('div.all__sentinel', { 'aria-hidden': 'true' });
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) more();
+    }, { rootMargin: '600px 0px' });
+    signal.addEventListener('abort', () => observer.disconnect());
+
+    async function more() {
+      if (loading || next === null || signal.aborted) return;
+      loading = true;
+      const ghosts = [0, 1, 2].map(() => h('div.card.card--ghost', null, h('div.card__media', null, h('div.shimmer'))));
+      page.grid.append(...ghosts);
+      page.status.replaceChildren();
+      try {
+        const found = await api.all(next, signal);
+        if (signal.aborted) return;
+        ghosts.forEach((g) => g.remove());
+        page.grid.append(...found.memes.map((m) => card(m)));
+        page.total.textContent = found.total === 1 ? '1 meme' : `${found.total.toLocaleString()} memes`;
+        next = found.next;
+        if (next === null) {
+          observer.disconnect();
+          sentinel.remove();
+          if (!page.grid.children.length) page.status.append(h('p.empty', null, 'The shelves are empty. Search for any meme to add the first page.'));
+        }
+      } catch (error) {
+        if (aborted(error, signal)) return;
+        ghosts.forEach((g) => g.remove());
+        const retry = h('button.notice__action', { type: 'button' }, 'Try again');
+        retry.addEventListener('click', more);
+        page.status.append(errorNotice(error), retry);
+        return; // Wait for "Try again" rather than retrying on its own.
+      } finally {
+        loading = false;
+      }
+      // Still at the bottom (a tall screen, or a short batch): keep going.
+      if (next !== null && !signal.aborted && sentinel.isConnected && sentinel.getBoundingClientRect().top < window.innerHeight + 600) more();
+    }
+
+    page.el.append(sentinel);
+    observer.observe(sentinel);
+    more();
   }
 
   /* ---------- Search ---------- */

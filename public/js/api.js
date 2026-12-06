@@ -78,6 +78,7 @@
     search: (q, signal) => request('/api/search?q=' + encodeURIComponent(q), { signal }),
     lookup,
     recent: (signal) => request('/api/memes', { signal }),
+    all: (offset, signal) => request('/api/memes?all&offset=' + offset, { signal }),
     meme: (slug, signal) => request('/api/memes/' + encodeURIComponent(slug), { signal }),
     // The owner's changes to a page (see server/edit.js).
     saveMeme: (slug, edit) => request('/api/memes/' + encodeURIComponent(slug), { method: 'PUT', body: JSON.stringify(edit) }),

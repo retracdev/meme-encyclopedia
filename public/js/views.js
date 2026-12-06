@@ -149,7 +149,10 @@
       h('span.suggest__label', null, 'Try'),
       SUGGESTIONS.map((s) => h('a.chip', { href: '/search?q=' + encodeURIComponent(s), dataset: { link: '' } }, s)),
     ));
-    wrap.append(h('h2.section-title', null, icon('book'), 'Recently added'));
+    wrap.append(h('div.section-head', null,
+      h('h2.section-title', null, icon('book'), 'Recently added'),
+      h('a.see-all', { href: '/all', dataset: { link: '' } }, 'See all', icon('arrow-right')),
+    ));
     if (recent && recent.length) {
       wrap.append(h('div.grid', null, recent.map((m) => card(m))));
     } else if (recent) {
@@ -158,6 +161,20 @@
       wrap.append(h('div.grid', null, [0, 1, 2].map(() => h('div.card.card--ghost', null, h('div.card__media', null, h('div.shimmer'))))));
     }
     return wrap;
+  }
+
+  /* ---------- All pages ---------- */
+
+  // The "All" page: every article A to Z. app.js adds cards to the grid as you scroll.
+  function allPage() {
+    const grid = h('div.grid');
+    const status = h('div.all__status');
+    const total = h('p.all__total');
+    const el = h('section.all', null,
+      h('a.back', { href: '/', dataset: { link: '' } }, icon('arrow-left'), 'Home'),
+      h('div.section-head', null, h('h2.section-title', null, icon('book'), 'All memes'), total),
+      grid, status);
+    return { el, grid, status, total };
   }
 
   /* ---------- Article ---------- */
@@ -318,5 +335,5 @@
     return el;
   }
 
-  window.MemeViews = { h, icon, dots, card, skeletonCard, notice, home, article, memeHref, heroOf, picture, placeholder, safeUrl, sectionsOf, ORDER };
+  window.MemeViews = { h, icon, dots, card, skeletonCard, notice, home, allPage, article, memeHref, heroOf, picture, placeholder, safeUrl, sectionsOf, ORDER };
 })();

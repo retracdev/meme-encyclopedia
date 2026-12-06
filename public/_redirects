@@ -1,2 +1,3 @@
 /search    /index.html  200
+/all       /index.html  200
 /meme/*    /index.html  200

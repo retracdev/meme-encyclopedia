@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
-import { addAliases, database, getMeme, recent, saveMeme, search, setLookup, getLookup, similarPages, claimLookup } from '../server/db.js';
+import { addAliases, allMemes, database, getMeme, recent, saveMeme, search, setLookup, getLookup, similarPages, claimLookup } from '../server/db.js';
 import { lookUp, lookupState } from '../server/lookup.js';
 import { blocked, safetySettings } from '../server/gemini.js';
 import { cleanBlocks, plainText, REMOVED_TEXT } from '../server/content.js';
@@ -108,6 +108,14 @@ describe('database', () => {
 
     expect((await getMeme(db, 'doge')).title).toBe('Doge');
     expect((await recent(db)).length).toBe(2);
+
+    // The All page: A to Z, a page at a time.
+    const first = await allMemes(db, 0, 1);
+    expect(first.memes.map((m) => m.slug)).toEqual(['distracted-boyfriend']);
+    expect(first.next).toBe(1);
+    const last = await allMemes(db, first.next, 1);
+    expect(last.memes.map((m) => m.slug)).toEqual(['doge']);
+    expect(last.next).toBe(null);
   });
 
   test('finds a page whose name is inside the search', async () => {
