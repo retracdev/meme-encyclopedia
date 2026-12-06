@@ -92,6 +92,16 @@ export async function recent(db, limit = 12) {
   return results.map(parse).filter(Boolean).map((a) => toCard(a));
 }
 
+// Every article, A to Z, `limit` at a time. `next` is the offset of the following page, or
+// null after the last one.
+export async function allMemes(db, offset = 0, limit = 24) {
+  const { results } = await db.prepare('SELECT data FROM memes ORDER BY title COLLATE NOCASE, slug LIMIT ? OFFSET ?')
+    .bind(limit + 1, offset).all();
+  const more = results.length > limit;
+  const memes = results.slice(0, limit).map(parse).filter(Boolean).map((a) => toCard(a));
+  return { memes, next: more ? offset + limit : null };
+}
+
 export async function count(db) {
   const row = await db.prepare('SELECT COUNT(*) AS n FROM memes').first();
   return row ? row.n : 0;
