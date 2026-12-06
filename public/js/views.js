@@ -62,6 +62,10 @@
 
   function picture(image, title, className) {
     const size = className === 'card__img' ? 'card' : 'hero';
+    // Still being checked before it can be shown (server/imagecheck.js).
+    if (image && image.pending) {
+      return h('div.pic-loading.pic-loading--' + size, { role: 'status' }, dots(), h('span', null, 'Loading image'));
+    }
     const url = image && safeUrl(image.url);
     if (!url) return placeholder(title, size);
     const img = h('img.' + className, {
@@ -87,8 +91,10 @@
   function card(meme, options = {}) {
     const meta = [meme.type, meme.year].filter(Boolean).join(' · ');
     const summary = h('p.card__summary', null, meme.summary || '');
+    const media = h('div.card__media', null, picture(meme.cover, meme.title, 'card__img'));
+    let coverKey = JSON.stringify(meme.cover || null);
     const el = h('a.card', { href: memeHref(meme.slug), dataset: { link: '' } },
-      h('div.card__media', null, picture(meme.cover, meme.title, 'card__img')),
+      media,
       h('div.card__body', null,
         h('h3.card__title', null, meme.title),
         meta ? h('p.card__meta', null, meta) : null,
@@ -103,6 +109,12 @@
     // Lets a card for a page being written keep up with it.
     el.update = (next, writing) => {
       summary.textContent = next.summary || '';
+      // The cover arrives once it's been checked.
+      const key = JSON.stringify(next.cover || null);
+      if (key !== coverKey) {
+        coverKey = key;
+        media.replaceChildren(picture(next.cover, next.title, 'card__img'));
+      }
       const note = el.querySelector('.writing');
       if (note && !writing) note.remove();
     };
@@ -154,6 +166,18 @@
   // edited a page, no top picture means none.
   function heroOf(meme) {
     return meme.editedAt ? meme.hero || null : meme.hero || meme.cover || null;
+  }
+
+  function heroFigure(meme) {
+    const hero = heroOf(meme);
+    const heroUrl = hero && !hero.pending && safeUrl(hero.url);
+    return h('figure.hero', null,
+      h('div.hero__frame', null,
+        heroUrl ? h('img.hero__backdrop', { src: heroUrl, alt: '', 'aria-hidden': 'true', referrerpolicy: 'no-referrer' }) : null,
+        picture(hero, meme.title, 'hero__img'),
+      ),
+      hero && hero.caption ? h('figcaption', null, hero.caption) : null,
+    );
   }
 
   function editButton(onEdit) {
@@ -220,8 +244,6 @@
 
   // options.onEdit: shows the owner's "Edit this page" button at the bottom.
   function article(meme, backHref, writing, options = {}) {
-    const hero = heroOf(meme);
-    const heroUrl = hero && safeUrl(hero.url);
     const all = sectionsOf(meme).sort((a, b) => ORDER.indexOf(a.key) - ORDER.indexOf(b.key));
     // Finished pages only show the sections that have something in them.
     const shown = writing ? all : all.filter(hasText);
@@ -235,15 +257,11 @@
     }));
     const status = h('p.writing.article__writing', { role: 'status' }, writing ? [dots(), 'Writing this page…'] : null);
 
+    let heroEl = heroFigure(meme);
+    let heroKey = JSON.stringify(heroOf(meme));
     const el = h('article.article', null,
       h('a.back', { href: backHref || '/', dataset: { link: '' } }, icon('arrow-left'), backHref ? 'Back to results' : 'Home'),
-      h('figure.hero', null,
-        h('div.hero__frame', null,
-          heroUrl ? h('img.hero__backdrop', { src: heroUrl, alt: '', 'aria-hidden': 'true', referrerpolicy: 'no-referrer' }) : null,
-          picture(hero, meme.title, 'hero__img'),
-        ),
-        hero && hero.caption ? h('figcaption', null, hero.caption) : null,
-      ),
+      heroEl,
       h('header.article__head', null,
         h('h1.article__title', null, meme.title),
         meme.aliases && meme.aliases.length
@@ -276,6 +294,14 @@
     // Redraws the text from the latest copy of the page. Only touches sections that changed.
     let last = new Map();
     el.update = (next, stillWriting) => {
+      // The top picture arrives once it's been checked.
+      const key = JSON.stringify(heroOf(next));
+      if (key !== heroKey) {
+        heroKey = key;
+        const fresh = heroFigure(next);
+        heroEl.replaceWith(fresh);
+        heroEl = fresh;
+      }
       const list = sectionsOf(next);
       const st = states(next, stillWriting);
       list.forEach((s, i) => {

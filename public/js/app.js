@@ -261,6 +261,13 @@
           appendText(lookup.meme, event.key, event.text);
           if (event.key === 'summary') lookup.card.summary = lookup.meme.summary;
           break;
+        case 'images':
+          // The pictures, once they've been checked. null means none passed.
+          if (!lookup.meme) return;
+          lookup.meme.cover = event.cover || null;
+          lookup.meme.hero = event.hero || null;
+          lookup.card.cover = event.cover || null;
+          break;
         case 'article':
         case 'done':
           lookup.status = 'article';

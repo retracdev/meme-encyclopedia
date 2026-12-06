@@ -5,6 +5,7 @@ import { lookUp, lookupState } from '../server/lookup.js';
 import { blocked, safetySettings } from '../server/gemini.js';
 import { cleanBlocks, plainText, REMOVED_TEXT } from '../server/content.js';
 import { editMeme } from '../server/edit.js';
+import { checkPictures, readVerdict, toBase64 } from '../server/imagecheck.js';
 import { safeImageUrl } from '../server/images.js';
 import { cleanList, cleanText, normalize, searchKey, slugify } from '../server/text.js';
 import { emptyArticle, finishArticle, readDetails } from '../server/writer.js';
@@ -404,5 +405,47 @@ describe('editing "At a glance"', () => {
     expect((await editMeme(db, 'distracted-boyfriend', { year: null })).year).toBeNull();
     await expect(editMeme(db, 'distracted-boyfriend', { year: 'soon' })).rejects.toMatchObject({ status: 400 });
     await expect(editMeme(db, 'distracted-boyfriend', { year: 3000 })).rejects.toMatchObject({ status: 400 });
+  });
+});
+
+describe('picture checks', () => {
+  const answer = (text, extra = {}) => ({ candidates: [{ content: { parts: [{ text }] }, finishReason: 'STOP', ...extra }] });
+
+  test('only a clear "safe" passes', () => {
+    expect(readVerdict(answer('{"safe":true,"reason":"A dog."}'))).toEqual({ safe: true, reason: 'A dog.' });
+    expect(readVerdict(answer('{"safe":false,"reason":"Holding a gun."}')).safe).toBe(false);
+    expect(readVerdict(answer('{"safe":"yes"}')).safe).toBe(false);
+    expect(readVerdict(answer('not json')).safe).toBe(false);
+    expect(readVerdict({ promptFeedback: { blockReason: 'SAFETY' } }).safe).toBe(false);
+  });
+
+  test('base64 matches', () => {
+    const bytes = new Uint8Array(100000).map((_, i) => i % 256);
+    expect(toBase64(bytes)).toBe(Buffer.from(bytes).toString('base64'));
+  });
+
+  test('uses whichever picture passed for both, and nothing when neither did', async () => {
+    const realFetch = globalThis.fetch;
+    // Each picture's bytes say whether Gemini will pass it: AQID is [1, 2, 3].
+    globalThis.fetch = async (url, init) => {
+      url = String(url);
+      if (url.startsWith('https://img.example.com/')) {
+        const bytes = url.endsWith('ok.jpg') ? [1, 2, 3] : [9, 9, 9];
+        return new Response(new Uint8Array(bytes), { headers: { 'Content-Type': 'image/jpeg' } });
+      }
+      const sent = JSON.parse(init.body).contents[0].parts[0].inlineData.data;
+      return Response.json(answer(JSON.stringify({ safe: sent === 'AQID', reason: 'test' })));
+    };
+    try {
+      const env = { GEMINI_API_KEY: 'test' };
+      const ok = { url: 'https://img.example.com/ok.jpg', alt: 'ok' };
+      const bad = { url: 'https://img.example.com/bad.jpg', alt: 'bad', caption: 'Nope' };
+      expect(await checkPictures(env, { cover: ok, hero: bad })).toEqual({ cover: ok, hero: { ...ok, caption: '' } });
+      expect(await checkPictures(env, { cover: bad, hero: { ...ok, caption: 'Hi' } })).toEqual({ cover: ok, hero: { ...ok, caption: 'Hi' } });
+      expect(await checkPictures(env, { cover: bad, hero: bad })).toEqual({ cover: null, hero: null });
+      expect(await checkPictures(env, { cover: null, hero: null })).toEqual({ cover: null, hero: null });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 });

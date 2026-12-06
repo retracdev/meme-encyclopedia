@@ -92,7 +92,7 @@ export function blocked(body) {
   return `Gemini safety filter: ${reason}${ratings.length ? ` (${[...new Set(ratings)].join(', ')})` : ''}${fixed}`;
 }
 
-function textOf(body) {
+export function textOf(body) {
   const parts = (body && body.candidates && body.candidates[0] && body.candidates[0].content && body.candidates[0].content.parts) || [];
   return parts.filter((p) => typeof p.text === 'string' && !p.thought).map((p) => p.text).join('');
 }
